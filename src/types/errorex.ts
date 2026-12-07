@@ -16,6 +16,9 @@ export type NavRoute =
   | 'rewriter'
   | 'image-prompt'
   | 'video-prompt'
+  | 'drama-episode'
+  | 'film-promote'
+  | 'cartoon-promote'
   | 'history'
   | 'favorites'
   | 'drafts'
@@ -114,6 +117,9 @@ export type HistoryCategory =
   | 'Rewriter'
   | 'Image Prompt'
   | 'Video Prompt'
+  | 'Drama Episode'
+  | 'Film Promote'
+  | 'Cartoon Promote'
   | 'Stories'
   | 'Novels';
 

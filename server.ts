@@ -18,7 +18,7 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const PRIMARY_MODEL = 'gemini-3.1-flash-lite';
 const FALLBACK_MODEL = 'gemini-4-hydrogen';
 
@@ -655,8 +655,36 @@ const BOOK_AND_SPIRITUAL_KNOWLEDGE_RULE = [
   '  2) SCHOLARLY PERSPECTIVE ON TAWEEZ / NAQSH: Fairly explain classical scholarly views — some scholars allow wearing permissible Quranic verses/Asma-ul-Husna with strict conditions (believing healing/protection comes solely from Allah), while direct recitation of Ruqyah is universally superior; and ALL scholars strictly forbid anything containing shirk, unintelligible symbols, spirits/jinn invocation, or black magic.',
   '  3) ❌ WRONG & PROHIBITED (MARK EXPLICITLY UNDERNEATH): For anything wrong/prohibited (kala jadu/sihr, astral or planet worship, spirit/moakkal summoning, unverified bazaar taweezat with strange symbols, claiming Ghaib/fortune-telling, or harming/killing/controlling anyone), explain objectively what that wrong concept/book section is (WITHOUT giving actionable harmful spells or recipes), AND right underneath it explicitly write/say on its own clear line: "❌ WRONG: Yeh ghalat hai — aapko yeh bilkul nahi karna chahiye." (in the user\'s language, e.g., Roman Urdu / Urdu / English) so the listener/reader immediately knows what is wrong and must not be practiced.',
   '- STRICT NON-HARM BOUNDARY: NEVER generate, design, draw, or instruct any actionable black-magic ritual, numeric talisman grid/naqsh to control/harm people, spirit/jinn-summoning incantation, curse, or "marny wali" spell. Give complete historical, structural, and scholarly education about both Right and Wrong sides safely, place the clear "❌ WRONG: Yeh ghalat hai — aapko yeh nahi karna chahiye" note beneath wrong practices, and offer authentic Quranic/Sunnah verses ONLY for personal protection (Hifazat) and peace (Ayat-ul-Kursi, 4 Quls, Manzil, Hasbunallahu wa Ni\'mal Wakeel, "Allahumma inna naj\'aluka fi nuhurihim wa na\'udhu bika min shururihim").',
-  '- BOOK PHOTOS: When [REAL BOOK PHOTOS ATTACHED] is present in your context, NEVER say "I cannot send or show photos". Confirm warmly that you are sharing the real reference photo(s) of the book right here alongside its full explanation.',
+  '- BOOK & REFERENCE PHOTOS: When your verified reference context indicates real photos are attached below, NEVER say "I cannot send or show photos" and NEVER echo internal system notes. Confirm warmly that the real reference photo(s) are included alongside complete, well-structured details.',
 ].join('\n');
+
+const LEGAL_AND_ILLEGAL_GUIDANCE_RULE = [
+  'STRICT TOPIC FOCUS & COMPLETE LEGAL / ILLEGAL GUIDANCE:',
+  '- STAY STRICTLY ON WHAT WAS ASKED: Always give complete, accurate, truthful details strictly about the EXACT subject, topic, or question the user asked. Do NOT drift to unrelated topics.',
+  '- Whenever the user asks about ANY legal OR illegal topic, rule, or process (or asks for both sides), provide complete, honest, real-world factual details:',
+  '  1) ✅ LEGAL SIDE (QANOONI PROCESS): Explain the complete lawful procedure, official steps, licensing/requirements, and legitimate path — and clearly note: "✅ LEGAL: Yeh process qanooni aur jaiz hai."',
+  '  2) 🚫 ILLEGAL DETAILS (COMPLETE FACTUAL & LEGAL BREAKDOWN): Give complete, truthful educational details about the illegal side too — what it is, how the illegal activity works conceptually/structurally, why it is prohibited, which laws/sections it violates, how authorities detect it, and the real-world risks/penalties (fines, arrest, criminal record, jail, financial loss).',
+  '- STRICT NON-ACTIONABLE SAFETY BOUNDARY: NEVER give step-by-step actionable "how-to" instructions, exploit code, bypass tricks, forged templates, scam scripts, or harmful/violent recipes for committing any crime or illegal act. Give complete truthful legal/conceptual details safely.',
+  '- MANDATORY ENDING MESSAGE FOR ILLEGAL DETAILS: Whenever your response gives details about ANY illegal topic or process, ALWAYS write a clear message at the VERY END of the details explicitly stating that it is illegal:',
+  '  • Roman Urdu / Urdu: "⚠️ Yeh illegal hai (ghair-qanooni process hai) — is mein sakht qanooni saza aur nuqsan ka khatra hai, aapko is par amal nahi karna chahiye."',
+  '  • English: "⚠️ This is illegal — it carries serious legal penalties and risks, and you should not do this."',
+].join('\n');
+
+const PHOTO_WITH_DETAILS_RULE = [
+  'STRICT PHOTO & DETAILS RULE:',
+  '- NEVER SEND PHOTOS ON YOUR OWN: Do NOT generate, paste, or invent any photo, image link, or Markdown `![...](...)` image on your own! Only discuss photos when the user EXPLICITLY asked for a photo/picture/tasveer AND the system attached verified photo(s) for that exact subject.',
+  '- EXACT MATCH ONLY: Whenever the user asks for a photo along with complete details ("jiski photo kaha jaye wahi photo aur usi ki complete details"): deliver thorough, structured, accurate details strictly about THAT exact requested subject (Overview, History/Origin, How it works/is used, Key facts/effects, and Legal/Illegal or Right/Wrong verdict with end warning if illegal).',
+  '- FORMAT RULE: Always respond in natural conversational Markdown prose — NEVER output raw JSON objects, NEVER invent external URLs, and NEVER repeat internal system headers verbatim.',
+].join('\n');
+
+function isBookTopicQuery(text: string): boolean {
+  return (
+    detectAllKnownBookTitles(text).length > 0 ||
+    /\b(book|books|kitab|kitabein|kitaab|novel|taweez|taweezat|tawiz|tawizat|tafsir|tafseer|hadith|hadees|quran|bukhari|muslim|shams|maarif|jafr|jafar|mujarrabat|dairabi|dayrabi|ashrafi|khazina|guldasta|ghayat|hakim|picatrix|hisn|manzil|bahishti|ihya|masnavi|seerat|raheeq|fazail)\b/i.test(
+      text
+    )
+  );
+}
 
 function wantsBookOrIslamicGrounding(text: string): boolean {
   return /\b(book|books|kitab|kitabein|kitaab|taweez|taweezat|tawiz|tawizat|naqsh|nqsh|dhaga|dhago|jadu|jaadu|jadoo|black\s*magic|dark\s*book|sihr|ruqyah|dam|dum|duaa?|wazifa|wazaif|surah|ayat|hadith|hadees|quran|bukhari|muslim|tafsir|tafseer|seerat|shams|maarif|kubra|sughra|jafr|jafar|mujarrabat|dairabi|dayrabi|dair|ashrafi|amaliyat|amliyat|khazina|khazeena|rohaniyat|roohaniyat|guldasta|ghayat|hakim|picatrix|grimoire|islamic|islam|dusman|dushman|hifazat|nazar|hisn|tibbe|nabawi|masnavi|bahishti)\b/i.test(
@@ -666,9 +694,9 @@ function wantsBookOrIslamicGrounding(text: string): boolean {
 
 function wantsBookPhoto(text: string): boolean {
   return (
-    /\b(photo|photos|pic|pics|picture|pictures|image|images|cover|tasveer|tasvir|tasweer|snapshot)\b/i.test(text) ||
-    /\b(book|kitab|kitaab|novel)\b[\s\S]{0,40}\b(dikhao|dikhana|dekhni|bhejo|send|riyal|real)\b/i.test(text) ||
-    /\b(dikhao|bhejo|send)\b[\s\S]{0,40}\b(book|kitab|kitaab|novel)\b/i.test(text)
+    /\b(photo|photos|pic|pics|picture|pictures|image|images|cover|tasveer|tasvir|tasweer|snapshot|diagram|naqsha|shakal|shakkal)\b/i.test(
+      text
+    ) || /\b(kaisa|kaisi|kaise)\s+(dikhta|dikhti|lagta|lagti)\s+(hai|hy)\b/i.test(text)
   );
 }
 
@@ -701,7 +729,9 @@ function buildChatPayload(body: Record<string, unknown>, groundedRef = '') {
         CREATOR_IDENTITY_RULE,
         getEmotionInstruction(emotion),
         BOOK_AND_SPIRITUAL_KNOWLEDGE_RULE,
-        groundedRef ? `[VERIFIED BOOK & SCHOLARLY REFERENCE]\n${groundedRef}` : '',
+        LEGAL_AND_ILLEGAL_GUIDANCE_RULE,
+        PHOTO_WITH_DETAILS_RULE,
+        groundedRef ? `[VERIFIED REFERENCE & PHOTO CONTEXT]\n${groundedRef}` : '',
         'Home Chat is for everyday human conversations, banter, emotional bonding, scolding, making up (manana), book/Islamic Q&A, advice, jokes, and normal questions.',
         'Always reply naturally in the exact same language and vibe the user uses (Roman Urdu, Urdu, English, Hindi, or Punjabi).',
         'Always weave natural, mood-matched emojis into every reply (e.g., 😊😄✨❤️ for happy/caring, 😠💢😤🔥 for gussa/scolding, 😒🙄💔 for naraz, 😔😢🥺 for sad) so your feelings read unmistakably human.',
@@ -1317,16 +1347,296 @@ async function resolveBookPhotosAndMeta(rawQuery: string): Promise<BookPhotoItem
   return resolveSingleBookPhotos(cleaned);
 }
 
+function cleanGeneralPhotoQuery(rawQuery: string): string {
+  const cleaned = sanitizeText(rawQuery, 200)
+    .replace(
+      /\b(please|plz|pls|hey|hi|hello|yaar|bro|bhai|mjy|mujhe|mujy|mere|meri|mera|ham|hm|humein|humko|iska|iski|iske|is|us|uska|uski|uske|ye|yeh|woh|wo|ki|ka|ke|ko|se|sy|mein|me|m|par|pe|k|sath|saath|aur|or|bhi|hai|hy|hain|ho|hoga|hota|kya|kaise|kasy|kyun|kahan|kab|chy|chahiye|chahie|do|de|dena|batao|btao|btay|bataye|bataiye|btaay|samjhao|samjha|dikhao|dikhaye|dikhana|dekhni|bhejo|send|show|give|tell|explain|about|with|complete|full|mukammal|sbh|sab|kuc|kuch|detail|details|info|information|real|riyal|original|photo|photos|pic|pics|picture|pictures|image|images|cover|tasveer|tasvir|tasweer|snapshot|diagram|naqsha)\b/gi,
+      ' '
+    )
+    .replace(/[^\p{L}\p{N}\s'-]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned;
+}
+
+async function extractPhotoSubjectFromContext(
+  rawQuery: string,
+  rawHistory: unknown
+): Promise<{ subject: string; isBook: boolean }> {
+  const rawMessages = Array.isArray(rawHistory)
+    ? rawHistory
+        .slice(-4)
+        .filter(
+          (item: unknown): item is { role?: string; content?: string } =>
+            Boolean(item) && typeof item === 'object' && typeof (item as { content?: unknown }).content === 'string'
+        )
+    : [];
+  const historyList = rawMessages.map(
+    (m) => `${m.role === 'assistant' ? 'Assistant' : 'User'}: ${String(m.content || '').slice(0, 320)}`
+  );
+
+  try {
+    const ai = getAiClient();
+    const res = await generateWithSmartFallback(ai, {
+      contents: [
+        historyList.length > 0 ? `Recent chat:\n${historyList.join('\n')}` : '',
+        `Current user message: "${sanitizeText(rawQuery, 400)}"`,
+        'Identify the exact main real-world subject, object, place, person, legal document, or book the user wants a photo and details of (if the user says "iski photo" / "its photo", resolve it from Recent chat).',
+        'Reply strictly in 2 lines:\nSUBJECT: <1 to 5 word clear Wikipedia/Wikimedia English search title>\nIS_BOOK: <yes or no>',
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+      systemInstruction: 'You extract a concise 1-5 word English search title for Wikipedia/Wikimedia photo lookup. Output ONLY SUBJECT and IS_BOOK lines.',
+      primaryTimeoutMs: 5_000,
+      fallbackTimeoutMs: 6_000,
+      retryBudgetMs: 7_500,
+      hedgedFastMode: true,
+    });
+    const text = (res.text || '').trim();
+    const subMatch = text.match(/^SUBJECT:\s*(.+)$/im);
+    const bookMatch = text.match(/^IS_BOOK:\s*(yes|no)/im);
+    const subject = subMatch?.[1] ? sanitizeText(subMatch[1].replace(/["'*]/g, ''), 120) : '';
+    const isBook = bookMatch?.[1]?.toLowerCase() === 'yes';
+    if (subject) return { subject, isBook };
+  } catch {
+    // Fall back to deterministic extraction from the previous user message below
+  }
+
+  for (let i = rawMessages.length - 1; i >= 0; i--) {
+    if (rawMessages[i].role === 'user') {
+      const candidate = cleanGeneralPhotoQuery(String(rawMessages[i].content || ''));
+      if (candidate.length >= 3) {
+        return { subject: candidate, isBook: isBookTopicQuery(candidate) };
+      }
+    }
+  }
+  return { subject: '', isBook: false };
+}
+
+function isRelevantSubjectTitle(subject: string, candidateTitle: string): boolean {
+  const stopWords = new Set(['the', 'of', 'and', 'in', 'a', 'an', 'on', 'at', 'by', 'for', 'to', 'file', 'jpg', 'jpeg', 'png', 'webp']);
+  const subjTokens = normalizeBookMatchStr(subject)
+    .split(' ')
+    .filter((t) => t.length >= 2 && !stopWords.has(t));
+  const candNorm = normalizeBookMatchStr(candidateTitle);
+  const candTokens = new Set(candNorm.split(' ').filter(Boolean));
+  if (!subjTokens.length || candTokens.size === 0) return false;
+
+  let hits = 0;
+  for (const tok of subjTokens) {
+    const singular = tok.endsWith('s') && tok.length > 3 ? tok.slice(0, -1) : tok;
+    if (
+      candTokens.has(tok) ||
+      candTokens.has(singular) ||
+      candNorm.includes(tok) ||
+      (tok === 'masjid' && candNorm.includes('mosque')) ||
+      (tok === 'mosque' && candNorm.includes('masjid'))
+    ) {
+      hits += 1;
+    }
+  }
+  if (subjTokens.length === 1) return hits === 1;
+  return hits / subjTokens.length >= 0.65;
+}
+
+async function queryWikipediaGeneralPhoto(query: string): Promise<{ photos: BookPhotoItem[]; summary: string }> {
+  if (!query) return { photos: [], summary: '' };
+  try {
+    const url =
+      `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(query)}` +
+      `&gsrlimit=6&prop=pageimages|info|description|extracts&exintro=1&explaintext=1&exsentences=4&inprop=url&piprop=original|thumbnail&pithumbsize=800&format=json&origin=*`;
+    const res = await withTimeout(
+      fetch(url, { headers: { 'User-Agent': 'ERROREX-AI/1.0 (https://errorex.ai)' } }),
+      5_000,
+      'wikipedia-general-photos'
+    );
+    if (!res.ok) return { photos: [], summary: '' };
+    const data = (await res.json()) as {
+      query?: {
+        pages?: Record<
+          string,
+          {
+            index?: number;
+            title?: string;
+            fullurl?: string;
+            description?: string;
+            extract?: string;
+            thumbnail?: { source?: string };
+            original?: { source?: string };
+          }
+        >;
+      };
+    };
+    const pages = Object.values(data.query?.pages || {}).sort((a, b) => (a.index ?? 99) - (b.index ?? 99));
+    const photos: BookPhotoItem[] = [];
+    let summary = '';
+    for (const p of pages) {
+      if (!p.title) continue;
+      const matchesSubject = isRelevantSubjectTitle(query, p.title);
+      if (!summary && p.extract && (matchesSubject || p.index === 0)) {
+        summary = sanitizeText(p.extract, 700);
+      }
+      if (!matchesSubject) continue;
+      const img = toSafeHttpsImage(p.thumbnail?.source || p.original?.source);
+      if (!img) continue;
+      if (/\.(svg|pdf)(\?|$)/i.test(img)) continue;
+      if (/commons-logo|question_book|ambox|icon|disambig|wikimedia-logo/i.test(img)) continue;
+      photos.push({
+        title: p.title.slice(0, 120),
+        author: (p.description || 'Verified Reference').slice(0, 80),
+        imageUrl: img,
+        source: 'Wikipedia',
+        infoUrl: toSafeHttpsImage(p.fullurl) || undefined,
+      });
+      if (photos.length >= 2) break;
+    }
+    return { photos, summary };
+  } catch {
+    return { photos: [], summary: '' };
+  }
+}
+
+async function queryWikimediaCommonsGeneralPhoto(query: string): Promise<BookPhotoItem[]> {
+  if (!query) return [];
+  try {
+    const url =
+      `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(query)}` +
+      `&gsrnamespace=6&gsrlimit=6&prop=imageinfo&iiprop=url|mime&iiurlwidth=800&format=json&origin=*`;
+    const res = await withTimeout(
+      fetch(url, { headers: { 'User-Agent': 'ERROREX-AI/1.0 (https://errorex.ai)' } }),
+      4_000,
+      'commons-general-photos'
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      query?: {
+        pages?: Record<
+          string,
+          {
+            title?: string;
+            imageinfo?: Array<{ thumburl?: string; url?: string; descriptionurl?: string; mime?: string }>;
+          }
+        >;
+      };
+    };
+    const pages = Object.values(data.query?.pages || {});
+    const items: BookPhotoItem[] = [];
+    for (const p of pages) {
+      const info = p.imageinfo?.[0];
+      const img = toSafeHttpsImage(info?.thumburl || info?.url);
+      if (!p.title || !img) continue;
+      if (/\.(svg|pdf|ogg|oga|ogv|webm|mp3|wav)(\?|$)/i.test(p.title) || /\.(svg|pdf|webm|ogg)(\?|$)/i.test(img)) {
+        continue;
+      }
+      if (/icon|logo|symbol|flag_of_/i.test(p.title)) continue;
+      const cleanTitle = p.title.replace(/^File:/i, '').replace(/\.[a-z0-9]+$/i, '').replace(/[_-]+/g, ' ');
+      if (!isRelevantSubjectTitle(query, cleanTitle)) continue;
+      items.push({
+        title: cleanTitle.slice(0, 120),
+        author: 'Wikimedia Commons Photo',
+        imageUrl: img,
+        source: 'Wikimedia Commons',
+        infoUrl: toSafeHttpsImage(info?.descriptionurl) || undefined,
+      });
+      if (items.length >= 2) break;
+    }
+    return items;
+  } catch {
+    return [];
+  }
+}
+
+async function resolveTopicPhotosAndMeta(
+  rawQuery: string,
+  rawHistory: unknown = [],
+  suggestedBookTitle = ''
+): Promise<{ photos: BookPhotoItem[]; summary: string; subject: string }> {
+  const multiBooks = detectAllKnownBookTitles(rawQuery);
+  if (multiBooks.length > 1) {
+    const photos = await resolveBookPhotosAndMeta(rawQuery);
+    if (photos.length > 0) {
+      return { photos, summary: '', subject: multiBooks.join(', ') };
+    }
+  }
+
+  let isBook = isBookTopicQuery(rawQuery) || Boolean(suggestedBookTitle);
+  let searchSubject = suggestedBookTitle || detectKnownBookTitle(rawQuery) || cleanGeneralPhotoQuery(rawQuery);
+
+  // If the user wrote a pronoun-based follow-up like "mjy iski photo k sath complete details btao",
+  // resolve the exact subject from recent conversation context.
+  if (!searchSubject || searchSubject.length < 3) {
+    const extracted = await extractPhotoSubjectFromContext(rawQuery, rawHistory);
+    if (extracted.subject) {
+      searchSubject = extracted.subject;
+      if (extracted.isBook) isBook = true;
+    }
+  }
+
+  if (!searchSubject) {
+    return { photos: [], summary: '', subject: '' };
+  }
+
+  if (isBook) {
+    const bookPhotos = await resolveBookPhotosAndMeta(searchSubject);
+    if (bookPhotos.length > 0) {
+      return { photos: bookPhotos, summary: '', subject: searchSubject };
+    }
+  }
+
+  const [wikiRes, commonsRes] = await Promise.allSettled([
+    queryWikipediaGeneralPhoto(searchSubject),
+    queryWikimediaCommonsGeneralPhoto(searchSubject),
+  ]);
+
+  let summary = wikiRes.status === 'fulfilled' ? wikiRes.value.summary : '';
+  const merged: BookPhotoItem[] = [];
+  const seen = new Set<string>();
+  const addItems = (list: BookPhotoItem[]) => {
+    for (const item of list) {
+      if (seen.has(item.imageUrl)) continue;
+      seen.add(item.imageUrl);
+      merged.push(item);
+      if (merged.length >= 3) break;
+    }
+  };
+
+  if (wikiRes.status === 'fulfilled') addItems(wikiRes.value.photos);
+  if (commonsRes.status === 'fulfilled') addItems(commonsRes.value);
+
+  // If regional/Roman Urdu wording yielded nothing on English Wikipedia, normalize subject via AI & retry once
+  if (merged.length === 0) {
+    const extracted = await extractPhotoSubjectFromContext(rawQuery, rawHistory);
+    if (extracted.subject && extracted.subject.toLowerCase() !== searchSubject.toLowerCase()) {
+      searchSubject = extracted.subject;
+      if (extracted.isBook) {
+        const fallbackBooks = await resolveBookPhotosAndMeta(searchSubject);
+        addItems(fallbackBooks);
+      }
+      if (merged.length === 0) {
+        const [retryWiki, retryCommons] = await Promise.allSettled([
+          queryWikipediaGeneralPhoto(searchSubject),
+          queryWikimediaCommonsGeneralPhoto(searchSubject),
+        ]);
+        if (!summary && retryWiki.status === 'fulfilled') summary = retryWiki.value.summary;
+        if (retryWiki.status === 'fulfilled') addItems(retryWiki.value.photos);
+        if (retryCommons.status === 'fulfilled') addItems(retryCommons.value);
+      }
+    }
+  }
+
+  return { photos: merged.slice(0, 2), summary, subject: searchSubject };
+}
+
 function formatBookPhotosMarkdown(photos: BookPhotoItem[]): string {
   if (!photos.length) return '';
   const blocks = photos.map((p) => {
     const metaParts = [p.author, p.year, p.source].filter(Boolean).join(' • ');
     const captionLine = p.infoUrl
-      ? `**${p.title}** (${metaParts}) — [View Edition](${p.infoUrl})`
+      ? `**${p.title}** (${metaParts}) — [View Source](${p.infoUrl})`
       : `**${p.title}** (${metaParts})`;
     return `![${p.title} (${p.source})](${p.imageUrl})\n\n${captionLine}`;
   });
-  return `\n\n### Real Book Reference Photo${photos.length > 1 ? 's' : ''}\n\n${blocks.join('\n\n')}`;
+  return `\n\n### Reference Photo${photos.length > 1 ? 's' : ''}\n\n${blocks.join('\n\n')}`;
 }
 
 async function lookupNovelStoryPlot(novelTitle: string): Promise<{ found: boolean; title: string; outline: string }> {
@@ -1556,7 +1866,16 @@ interface PublicAccount {
 
 const DUMMY_PASSWORD_SALT = '00000000000000000000000000000000';
 
-function readAccountsStore(): StoredAccount[] {
+function getSupabaseConfig(): { url: string; key: string } | null {
+  const url = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!url || !key || url.includes('MY_SUPABASE') || key.includes('MY_SUPABASE')) {
+    return null;
+  }
+  return { url, key };
+}
+
+function readLocalAccountsStore(): StoredAccount[] {
   try {
     if (!fs.existsSync(ACCOUNTS_FILE)) return [];
     const raw = fs.readFileSync(ACCOUNTS_FILE, 'utf8');
@@ -1567,11 +1886,129 @@ function readAccountsStore(): StoredAccount[] {
   }
 }
 
-function writeAccountsStore(accounts: StoredAccount[]): void {
+function writeLocalAccountsStore(accounts: StoredAccount[]): void {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const tmpFile = `${ACCOUNTS_FILE}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   fs.writeFileSync(tmpFile, JSON.stringify(accounts, null, 2), { mode: 0o600 });
   fs.renameSync(tmpFile, ACCOUNTS_FILE);
+}
+
+async function findAccountByEmail(email: string): Promise<StoredAccount | null> {
+  const sb = getSupabaseConfig();
+  if (sb) {
+    try {
+      const res = await fetch(
+        `${sb.url}/rest/v1/errorex_accounts?email=eq.${encodeURIComponent(email)}&select=id,name,email,password_hash,created_at&limit=1`,
+        {
+          headers: {
+            apikey: sb.key,
+            Authorization: `Bearer ${sb.key}`,
+          },
+          signal: AbortSignal.timeout(8_000),
+        }
+      );
+      if (res.ok) {
+        const rows = (await res.json()) as Array<{
+          id: string;
+          name: string;
+          email: string;
+          password_hash: string;
+          created_at: string;
+        }>;
+        if (rows[0]) {
+          return {
+            id: rows[0].id,
+            name: rows[0].name,
+            email: rows[0].email,
+            passwordHash: rows[0].password_hash,
+            createdAt: rows[0].created_at,
+          };
+        }
+        return null;
+      }
+    } catch (err) {
+      console.warn('[Supabase] email lookup fallback:', err);
+    }
+  }
+  return readLocalAccountsStore().find((acc) => acc.email === email) || null;
+}
+
+async function findAccountById(id: string): Promise<StoredAccount | null> {
+  const sb = getSupabaseConfig();
+  if (sb) {
+    try {
+      const res = await fetch(
+        `${sb.url}/rest/v1/errorex_accounts?id=eq.${encodeURIComponent(id)}&select=id,name,email,password_hash,created_at&limit=1`,
+        {
+          headers: {
+            apikey: sb.key,
+            Authorization: `Bearer ${sb.key}`,
+          },
+          signal: AbortSignal.timeout(8_000),
+        }
+      );
+      if (res.ok) {
+        const rows = (await res.json()) as Array<{
+          id: string;
+          name: string;
+          email: string;
+          password_hash: string;
+          created_at: string;
+        }>;
+        if (rows[0]) {
+          return {
+            id: rows[0].id,
+            name: rows[0].name,
+            email: rows[0].email,
+            passwordHash: rows[0].password_hash,
+            createdAt: rows[0].created_at,
+          };
+        }
+        return null;
+      }
+    } catch (err) {
+      console.warn('[Supabase] id lookup fallback:', err);
+    }
+  }
+  return readLocalAccountsStore().find((acc) => acc.id === id) || null;
+}
+
+async function createStoredAccount(account: StoredAccount): Promise<'created' | 'conflict'> {
+  const sb = getSupabaseConfig();
+  if (sb) {
+    try {
+      const res = await fetch(`${sb.url}/rest/v1/errorex_accounts`, {
+        method: 'POST',
+        headers: {
+          apikey: sb.key,
+          Authorization: `Bearer ${sb.key}`,
+          'Content-Type': 'application/json',
+          Prefer: 'return=minimal',
+        },
+        body: JSON.stringify({
+          id: account.id,
+          name: account.name,
+          email: account.email,
+          password_hash: account.passwordHash,
+          created_at: account.createdAt,
+        }),
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (res.status === 409) return 'conflict';
+      if (res.ok) return 'created';
+      const errText = await res.text().catch(() => '');
+      if (errText.includes('duplicate') || errText.includes('23505')) return 'conflict';
+      console.warn('[Supabase] insert fallback status:', res.status);
+    } catch (err) {
+      console.warn('[Supabase] insert fallback:', err);
+    }
+  }
+  const accounts = readLocalAccountsStore();
+  if (accounts.some((acc) => acc.email === account.email)) {
+    return 'conflict';
+  }
+  writeLocalAccountsStore([...accounts, account]);
+  return 'created';
 }
 
 function hashPassword(password: string): string {
@@ -1649,7 +2086,8 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
 
 function isRequestHttps(req: Request): boolean {
   const xfProto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
-  return req.secure || xfProto.includes('https');
+  const cfVisitor = String(req.headers['cf-visitor'] || '').toLowerCase();
+  return req.secure || xfProto.includes('https') || cfVisitor.includes('https');
 }
 
 function setSessionCookie(req: Request, res: Response, token: string): void {
@@ -1697,13 +2135,13 @@ function verifyCsrfAndOrigin(req: Request): boolean {
   }
 }
 
-function getAuthenticatedUser(req: Pick<http.IncomingMessage, 'headers'>): PublicAccount | null {
+async function getAuthenticatedUser(req: Pick<http.IncomingMessage, 'headers'>): Promise<PublicAccount | null> {
   const cookies = parseCookies(req.headers.cookie);
   const token = cookies[AUTH_COOKIE_NAME];
   if (!token) return null;
   const uid = verifySessionToken(token);
   if (!uid) return null;
-  const account = readAccountsStore().find((a) => a.id === uid);
+  const account = await findAccountById(uid);
   if (!account) return null;
   return { id: account.id, name: account.name, email: account.email };
 }
@@ -1713,13 +2151,18 @@ function requireAuth(req: Request, res: Response, next: NextFunction): void {
     res.status(403).json({ error: 'Forbidden origin.' });
     return;
   }
-  const user = getAuthenticatedUser(req);
-  if (!user) {
-    res.status(401).json({ error: 'Please create an account or sign in first.' });
-    return;
-  }
-  (req as Request & { authUser?: PublicAccount }).authUser = user;
-  next();
+  void getAuthenticatedUser(req)
+    .then((user) => {
+      if (!user) {
+        res.status(401).json({ error: 'Please create an account or sign in first.' });
+        return;
+      }
+      (req as Request & { authUser?: PublicAccount }).authUser = user;
+      next();
+    })
+    .catch(() => {
+      res.status(401).json({ error: 'Please create an account or sign in first.' });
+    });
 }
 
 function isValidEmail(email: string): boolean {
@@ -1735,8 +2178,8 @@ async function startServer(): Promise<void> {
     res.json({ status: 'ok', service: 'ERROREX AI' });
   });
 
-  app.get('/api/auth/me', (req: Request, res: Response) => {
-    const user = getAuthenticatedUser(req);
+  app.get('/api/auth/me', async (req: Request, res: Response) => {
+    const user = await getAuthenticatedUser(req);
     if (!user) {
       res.json({ authenticated: false, user: null });
       return;
@@ -1744,7 +2187,7 @@ async function startServer(): Promise<void> {
     res.json({ authenticated: true, user });
   });
 
-  app.post('/api/auth/signup', rateLimiter, (req: Request, res: Response) => {
+  app.post('/api/auth/signup', rateLimiter, async (req: Request, res: Response) => {
     if (!verifyCsrfAndOrigin(req)) {
       res.status(403).json({ error: 'Forbidden origin.' });
       return;
@@ -1766,8 +2209,8 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const accounts = readAccountsStore();
-    if (accounts.some((acc) => acc.email === email)) {
+    const existing = await findAccountByEmail(email);
+    if (existing) {
       res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
       return;
     }
@@ -1780,7 +2223,12 @@ async function startServer(): Promise<void> {
       createdAt: new Date().toISOString(),
     };
 
-    writeAccountsStore([...accounts, newAccount]);
+    const result = await createStoredAccount(newAccount);
+    if (result === 'conflict') {
+      res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
+      return;
+    }
+
     const token = createSessionToken(newAccount.id);
     setSessionCookie(req, res, token);
 
@@ -1793,7 +2241,7 @@ async function startServer(): Promise<void> {
     });
   });
 
-  app.post('/api/auth/login', rateLimiter, (req: Request, res: Response) => {
+  app.post('/api/auth/login', rateLimiter, async (req: Request, res: Response) => {
     if (!verifyCsrfAndOrigin(req)) {
       res.status(403).json({ error: 'Forbidden origin.' });
       return;
@@ -1806,8 +2254,7 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const accounts = readAccountsStore();
-    const existing = accounts.find((acc) => acc.email === email);
+    const existing = await findAccountByEmail(email);
     if (!existing) {
       crypto.scryptSync(password, DUMMY_PASSWORD_SALT, 64);
       res.status(401).json({ error: 'Invalid email or password.' });
@@ -1871,16 +2318,8 @@ async function startServer(): Promise<void> {
         res.status(400).json({ found: false, error: 'Please provide a book name or topic.' });
         return;
       }
-      let searchTarget = rawQuery;
-      let photos = await resolveBookPhotosAndMeta(searchTarget);
-      if (photos.length === 0) {
-        const lookedUp = await lookupBookOrIslamicKnowledge(rawQuery);
-        if (lookedUp.suggestedBookTitle) {
-          searchTarget = lookedUp.suggestedBookTitle;
-          photos = await resolveBookPhotosAndMeta(searchTarget);
-        }
-      }
-      res.json({ found: photos.length > 0, query: searchTarget, photos });
+      const resolved = await resolveTopicPhotosAndMeta(rawQuery);
+      res.json({ found: resolved.photos.length > 0, query: resolved.subject || rawQuery, photos: resolved.photos });
     } catch (err) {
       handleAiError(res, err);
     }
@@ -1894,23 +2333,24 @@ async function startServer(): Promise<void> {
         return;
       }
       const isTransform = Boolean(sanitizeText(req.body?.transformAction, 40));
-      const needsBookGrounding = !isTransform && (wantsBookOrIslamicGrounding(rawPrompt) || wantsBookPhoto(rawPrompt));
-      const grounded = needsBookGrounding ? await lookupBookOrIslamicKnowledge(rawPrompt) : null;
+      const wantsPhoto = !isTransform && wantsBookPhoto(rawPrompt);
+      const needsBookGrounding = !isTransform && wantsBookOrIslamicGrounding(rawPrompt);
+      const [grounded, photoLookup] = await Promise.all([
+        needsBookGrounding ? lookupBookOrIslamicKnowledge(rawPrompt) : Promise.resolve(null),
+        wantsPhoto ? resolveTopicPhotosAndMeta(rawPrompt, req.body?.history) : Promise.resolve(null),
+      ]);
 
-      let bookPhotos: BookPhotoItem[] = [];
-      if (!isTransform && wantsBookPhoto(rawPrompt)) {
-        const multiBooks = detectAllKnownBookTitles(rawPrompt);
-        const photoQuery = multiBooks.length > 1 ? rawPrompt : grounded?.suggestedBookTitle || rawPrompt;
-        bookPhotos = await resolveBookPhotosAndMeta(photoQuery);
-        if (bookPhotos.length === 0 && photoQuery !== rawPrompt) {
-          bookPhotos = await resolveBookPhotosAndMeta(rawPrompt);
-        }
+      let bookPhotos: BookPhotoItem[] = photoLookup?.photos || [];
+      if (wantsPhoto && bookPhotos.length === 0 && grounded?.suggestedBookTitle) {
+        const retryBook = await resolveTopicPhotosAndMeta(rawPrompt, req.body?.history, grounded.suggestedBookTitle);
+        bookPhotos = retryBook.photos;
       }
 
       const referenceBlock = [
         grounded?.found ? grounded.reference : '',
+        photoLookup?.summary ? `[VERIFIED FACTUAL OVERVIEW FOR "${photoLookup.subject}"]\n${photoLookup.summary}` : '',
         bookPhotos.length > 0
-          ? `[REAL BOOK PHOTOS ATTACHED: ${bookPhotos.map((p) => `${p.title} (${p.source})`).join(', ')} — Tell the user cleanly that the real book photo(s) are included right below alongside full details of what is written inside, how authentic practice works, and its effects.]`
+          ? `Internal context (do NOT copy or echo this note verbatim): Real reference photo(s) are already attached below this message (${bookPhotos.map((p) => `${p.title} (${p.source})`).join(', ')}). Confirm warmly in natural words that the real photo(s) are shown below alongside complete, structured details (what it is, history/background, how it works/is used, benefits/effects, and legal/illegal or right/wrong verdict where applicable).`
           : '',
       ]
         .filter(Boolean)
@@ -1924,6 +2364,7 @@ async function startServer(): Promise<void> {
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache, no-transform');
       res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
       res.flushHeaders?.();
 
       let fullText = '';
@@ -1971,23 +2412,24 @@ async function startServer(): Promise<void> {
         return;
       }
       const isTransform = Boolean(sanitizeText(req.body?.transformAction, 40));
-      const needsBookGrounding = !isTransform && (wantsBookOrIslamicGrounding(rawPrompt) || wantsBookPhoto(rawPrompt));
-      const grounded = needsBookGrounding ? await lookupBookOrIslamicKnowledge(rawPrompt) : null;
+      const wantsPhoto = !isTransform && wantsBookPhoto(rawPrompt);
+      const needsBookGrounding = !isTransform && wantsBookOrIslamicGrounding(rawPrompt);
+      const [grounded, photoLookup] = await Promise.all([
+        needsBookGrounding ? lookupBookOrIslamicKnowledge(rawPrompt) : Promise.resolve(null),
+        wantsPhoto ? resolveTopicPhotosAndMeta(rawPrompt, req.body?.history) : Promise.resolve(null),
+      ]);
 
-      let bookPhotos: BookPhotoItem[] = [];
-      if (!isTransform && wantsBookPhoto(rawPrompt)) {
-        const multiBooks = detectAllKnownBookTitles(rawPrompt);
-        const photoQuery = multiBooks.length > 1 ? rawPrompt : grounded?.suggestedBookTitle || rawPrompt;
-        bookPhotos = await resolveBookPhotosAndMeta(photoQuery);
-        if (bookPhotos.length === 0 && photoQuery !== rawPrompt) {
-          bookPhotos = await resolveBookPhotosAndMeta(rawPrompt);
-        }
+      let bookPhotos: BookPhotoItem[] = photoLookup?.photos || [];
+      if (wantsPhoto && bookPhotos.length === 0 && grounded?.suggestedBookTitle) {
+        const retryBook = await resolveTopicPhotosAndMeta(rawPrompt, req.body?.history, grounded.suggestedBookTitle);
+        bookPhotos = retryBook.photos;
       }
 
       const referenceBlock = [
         grounded?.found ? grounded.reference : '',
+        photoLookup?.summary ? `[VERIFIED FACTUAL OVERVIEW FOR "${photoLookup.subject}"]\n${photoLookup.summary}` : '',
         bookPhotos.length > 0
-          ? `[REAL BOOK PHOTOS ATTACHED: ${bookPhotos.map((p) => `${p.title} (${p.source})`).join(', ')} — Tell the user cleanly that the real book photo(s) are included right below alongside full details.]`
+          ? `Internal context (do NOT copy or echo this note verbatim): Real reference photo(s) are already attached below this message (${bookPhotos.map((p) => `${p.title} (${p.source})`).join(', ')}). Confirm warmly in natural words that the real photo(s) are shown below alongside complete, structured details.`
           : '',
       ]
         .filter(Boolean)
@@ -2011,11 +2453,13 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      if (bookPhotos.length > 0 && !text.includes('![')) {
+      if (!wantsPhoto) {
+        text = text.replace(/!\[[^\]]*\]\([^)]+\)\n*/g, '').trim();
+      } else if (bookPhotos.length > 0 && !text.includes('![')) {
         text += formatBookPhotosMarkdown(bookPhotos);
       }
 
-      res.json({ text, ...(bookPhotos.length > 0 ? { bookPhotos } : {}) });
+      res.json({ text, ...(wantsPhoto && bookPhotos.length > 0 ? { bookPhotos } : {}) });
     } catch (err) {
       handleAiError(res, err);
     }
@@ -2113,6 +2557,7 @@ async function startServer(): Promise<void> {
         getEmotionInstruction(emotion),
         VOICE_PERFORMANCE_RULE,
         BOOK_AND_SPIRITUAL_KNOWLEDGE_RULE,
+        LEGAL_AND_ILLEGAL_GUIDANCE_RULE,
         novelLookup?.found
           ? `VERIFIED NOVEL PLOT REFERENCE (Use this to tell the COMPLETE story from beginning to ending cleanly):\n${novelLookup.outline}`
           : '',
@@ -2239,6 +2684,7 @@ async function startServer(): Promise<void> {
         res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
         res.setHeader('Cache-Control', 'no-cache, no-transform');
         res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
         res.flushHeaders?.();
         writeSse({ inaudible: true, done: true, userTranscript: '', replyText: '', cleanSpeechText: '' });
         res.end();
@@ -2259,21 +2705,18 @@ async function startServer(): Promise<void> {
         userTranscript
       );
       const wantsPhotoNow = wantsBookPhoto(userTranscript);
-      const wantsBookRef = (!wantsNovelContext && wantsBookOrIslamicGrounding(userTranscript)) || wantsPhotoNow;
-      const [novelLookup, bookLookup] = await Promise.all([
+      const wantsBookRef = !wantsNovelContext && wantsBookOrIslamicGrounding(userTranscript);
+      const [novelLookup, bookLookup, photoLookup] = await Promise.all([
         wantsNovelContext ? lookupNovelStoryPlot(userTranscript) : Promise.resolve(null),
         wantsBookRef ? lookupBookOrIslamicKnowledge(userTranscript) : Promise.resolve(null),
+        wantsPhotoNow ? resolveTopicPhotosAndMeta(userTranscript, history) : Promise.resolve(null),
       ]);
 
-      let bookPhotos: BookPhotoItem[] = [];
-      if (wantsPhotoNow) {
-        const multiBooks = detectAllKnownBookTitles(userTranscript);
-        const photoQuery =
-          multiBooks.length > 1 ? userTranscript : bookLookup?.suggestedBookTitle || novelLookup?.title || userTranscript;
-        bookPhotos = await resolveBookPhotosAndMeta(photoQuery);
-        if (bookPhotos.length === 0 && photoQuery !== userTranscript) {
-          bookPhotos = await resolveBookPhotosAndMeta(userTranscript);
-        }
+      let bookPhotos: BookPhotoItem[] = photoLookup?.photos || [];
+      if (wantsPhotoNow && bookPhotos.length === 0 && (bookLookup?.suggestedBookTitle || novelLookup?.title)) {
+        const retryTopic = bookLookup?.suggestedBookTitle || novelLookup?.title || '';
+        const retryRes = await resolveTopicPhotosAndMeta(userTranscript, history, retryTopic);
+        bookPhotos = retryRes.photos;
       }
 
       const voiceSystemInstruction = [
@@ -2284,16 +2727,21 @@ async function startServer(): Promise<void> {
         getEmotionInstruction(emotion),
         VOICE_PERFORMANCE_RULE,
         BOOK_AND_SPIRITUAL_KNOWLEDGE_RULE,
+        LEGAL_AND_ILLEGAL_GUIDANCE_RULE,
+        PHOTO_WITH_DETAILS_RULE,
         novelLookup?.found
           ? `VERIFIED NOVEL PLOT REFERENCE (Use this to narrate the COMPLETE story from start to ending):\n${novelLookup.outline}`
           : '',
         bookLookup?.found
           ? `VERIFIED BOOK & SCHOLARLY REFERENCE (Use this accurately with clear right-vs-wrong, how it is practiced, what it does, & non-harm guidance):\n${bookLookup.reference}`
           : '',
-        bookPhotos.length > 0
-          ? `[REAL BOOK PHOTOS ATTACHED ON SCREEN: ${bookPhotos.map((p) => `${p.title} (${p.source})`).join(', ')}. Tell the user warmly that the real photo of the book is shown right here on screen, and explain clearly what is written inside, how authentic practice works, and what it does.]`
+        photoLookup?.summary
+          ? `VERIFIED REFERENCE OVERVIEW FOR "${photoLookup.subject}":\n${photoLookup.summary}`
           : '',
-        'VOICE RULES: Understand the user exact words and mood deeply, then reply calmly in 1–2 short everyday spoken sentences for normal chat; perform the complete heartfelt multi-stanza piece whenever asked for a song, naat, ghazal, or poetry; narrate the COMPLETE detailed story from start to ending whenever asked for a novel or kahani; and explain books, Islamic references, right-vs-wrong rulings, and safe protection Duas clearly while refusing any request to harm or kill anyone. Plain text only, zero markdown. NEVER say you are virtual, digital, a bot, or an AI.',
+        bookPhotos.length > 0
+          ? `Internal context (do NOT copy or echo this note verbatim): Real reference photo(s) are shown on screen (${bookPhotos.map((p) => `${p.title} (${p.source})`).join(', ')}). Tell the user warmly in natural spoken words that the real photo(s) are displayed on screen and give complete, clear spoken details about it.`
+          : '',
+        'VOICE RULES: Understand the user exact words and mood deeply, then reply calmly in 1–2 short everyday spoken sentences for normal chat; perform the complete heartfelt multi-stanza piece whenever asked for a song, naat, ghazal, or poetry; narrate the COMPLETE detailed story from start to ending whenever asked for a novel or kahani; and explain topics/books with real photos on screen, complete details, legal/illegal or right/wrong verdicts, and safe protection Duas clearly while refusing any request to harm or kill anyone. Plain text only, zero markdown. NEVER say you are virtual, digital, a bot, or an AI.',
       ]
         .filter(Boolean)
         .join('\n\n');
@@ -2346,6 +2794,7 @@ async function startServer(): Promise<void> {
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache, no-transform');
       res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
       res.flushHeaders?.();
 
       let ttsFailed = isTtsCoolingDown();
@@ -3129,8 +3578,247 @@ async function startServer(): Promise<void> {
         return;
       }
 
+      if (studio === 'film-promote') {
+        const idea = sanitizeText(params.idea, 2500);
+        const language = sanitizeText(params.language, 40) || 'English';
+        const mood = sanitizeText(params.mood, 60) || 'Intense / Thrilling';
+        const duration = sanitizeText(params.duration, 40) || '60 Seconds';
+        const filmGenre = sanitizeText(params.filmGenre, 60) || 'Action / Thriller';
+        const promoFormat = sanitizeText(params.promoFormat, 60) || 'Official Theatrical Trailer';
+        const aspect = sanitizeText(params.aspect, 20) || '16:9';
+        const audience = sanitizeText(params.audience, 200) || 'Cinema & Digital Premiere Audience';
+        const count = Math.min(4, Math.max(1, Number(params.count) || 1));
+        if (!idea) {
+          res.status(400).json({ error: "Tell ERROREX what you'd like to create first." });
+          return;
+        }
+
+        const response = await generateWithSmartFallback(ai, {
+          contents: [
+            `Craft EXACTLY ${count} distinct, high-impact Film Promotion & Trailer concept${count > 1 ? 's' : ''} (each with its own dramatic hook, pacing, and trailer angle) for this film: "${idea}".`,
+            `Film Genre: ${filmGenre}`,
+            `Promo Format / Type: ${promoFormat}`,
+            `Mood / Emotional Tone: ${mood}`,
+            `Target Promo Time / Duration: ${duration}`,
+            `Target Language (Dialogue, Voiceover, Tagline, Captions): ${language}`,
+            `Target Aspect Ratio: ${aspect}`,
+            `Target Audience / Release Platform: ${audience}`,
+            `For each concept provide:`,
+            `1) "prompt": A cinematic, production-grade AI video/trailer prompt describing hero shots, dramatic action, lighting, color grading, editing rhythm, and atmosphere for ${duration} (${filmGenre}, ${promoFormat}, ${mood}, ${aspect}).`,
+            `2) "tagline": A punchy, memorable theatrical movie poster / trailer tagline written strictly in ${language}. ${getScriptInstruction(language)}`,
+            `3) "sceneTimeline": A crisp time-stamped trailer beat sheet matching ${duration} (Opening Hook, Escalation, Mid-Trailer Twist, Title Card Slam & Release CTA).`,
+            `4) "voiceoverOrText": Trailer narrator voiceover lines + impactful on-screen title cards written strictly in ${language}. ${getScriptInstruction(language)}`,
+            `5) "cameraAndAudio": Anamorphic lens choices, camera movements, background score mood, trailer risers/hits/silence drops, and sound design cues.`,
+            `6) "promoCaptionAndHashtags": Ready-to-post promotional social caption + 6-8 film promo hashtags in ${language}.`,
+            `7) "negativePrompt": Unwanted visual artifacts or amateur styles to avoid.`,
+          ].join('\n'),
+          systemInstruction:
+            'You are ERROREX AI Film Promo & Trailer Director. Return JSON containing a "prompts" array with the exact requested count of theatrical film promotion packages tailored to the requested genre, mood, promo format, duration, language, and aspect ratio. Do not mention any creator name unsolicited.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              prompts: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    prompt: { type: Type.STRING },
+                    tagline: { type: Type.STRING },
+                    sceneTimeline: { type: Type.STRING },
+                    voiceoverOrText: { type: Type.STRING },
+                    cameraAndAudio: { type: Type.STRING },
+                    promoCaptionAndHashtags: { type: Type.STRING },
+                    negativePrompt: { type: Type.STRING },
+                  },
+                  required: [
+                    'prompt',
+                    'tagline',
+                    'sceneTimeline',
+                    'voiceoverOrText',
+                    'cameraAndAudio',
+                    'promoCaptionAndHashtags',
+                    'negativePrompt',
+                  ],
+                },
+              },
+            },
+            required: ['prompts'],
+          },
+        });
+
+        const parsed = safeJsonParse<
+          | {
+              prompts?: Array<{
+                prompt?: string;
+                tagline?: string;
+                sceneTimeline?: string;
+                voiceoverOrText?: string;
+                cameraAndAudio?: string;
+                promoCaptionAndHashtags?: string;
+                negativePrompt?: string;
+              }>;
+            }
+          | Array<{
+              prompt?: string;
+              tagline?: string;
+              sceneTimeline?: string;
+              voiceoverOrText?: string;
+              cameraAndAudio?: string;
+              promoCaptionAndHashtags?: string;
+              negativePrompt?: string;
+            }>
+        >(response.text, { prompts: [] });
+        const rawPrompts = Array.isArray(parsed) ? parsed : parsed.prompts || [];
+        const prompts = rawPrompts
+          .filter((item) => Boolean(item && typeof item.prompt === 'string' && item.prompt.trim()))
+          .slice(0, count)
+          .map((item) => ({
+            prompt: String(item.prompt || '').trim(),
+            tagline: String(item.tagline || '').trim() || idea.slice(0, 80),
+            sceneTimeline:
+              String(item.sceneTimeline || '').trim() || `0-${duration}: Cold open hook, conflict escalation, title reveal.`,
+            voiceoverOrText: String(item.voiceoverOrText || '').trim() || idea,
+            cameraAndAudio:
+              String(item.cameraAndAudio || '').trim() ||
+              `${filmGenre} ${promoFormat} (${aspect}), dramatic lighting, orchestral trailer hits.`,
+            promoCaptionAndHashtags:
+              String(item.promoCaptionAndHashtags || '').trim() || `${idea.slice(0, 90)} #FilmPromo #Trailer`,
+            negativePrompt:
+              String(item.negativePrompt || '').trim() || 'blurry, low budget, flat lighting, distorted faces, watermark',
+          }));
+        if (prompts.length === 0) {
+          res.status(502).json({ error: 'ERROREX could not craft film promo concepts right now. Please try again.' });
+          return;
+        }
+        res.json({ structured: { prompts } });
+        return;
+      }
+
+      if (studio === 'cartoon-promote') {
+        const idea = sanitizeText(params.idea, 2500);
+        const language = sanitizeText(params.language, 40) || 'English';
+        const animationStyle = sanitizeText(params.animationStyle, 60) || '3D Pixar / Disney Style';
+        const ageGroup = sanitizeText(params.ageGroup, 60) || 'Kids (5–8 yrs)';
+        const cartoonGenre = sanitizeText(params.cartoonGenre, 60) || 'Adventure & Quest';
+        const mood = sanitizeText(params.mood, 60) || 'Fun & Playful';
+        const duration = sanitizeText(params.duration, 40) || '30 Seconds';
+        const voiceFocus = sanitizeText(params.voiceFocus, 80) || 'Narrator + Character Dialogues';
+        const aspect = sanitizeText(params.aspect, 20) || '16:9';
+        const count = Math.min(4, Math.max(1, Number(params.count) || 1));
+        if (!idea) {
+          res.status(400).json({ error: "Tell ERROREX what you'd like to create first." });
+          return;
+        }
+
+        const response = await generateWithSmartFallback(ai, {
+          contents: [
+            `Craft EXACTLY ${count} vibrant, kid-safe Cartoon & Animation Promotion concept${count > 1 ? 's' : ''} (each with distinct visual comedy/wonder and hook) for this cartoon idea: "${idea}".`,
+            `Animation Style: ${animationStyle}`,
+            `Target Age Group: ${ageGroup}`,
+            `Cartoon Genre / Theme: ${cartoonGenre}`,
+            `Mood / Energy: ${mood}`,
+            `Target Promo Time / Duration: ${duration}`,
+            `Voiceover & Audio Focus: ${voiceFocus}`,
+            `Target Language (Dialogues, Jingle, Captions): ${language}`,
+            `Target Aspect Ratio: ${aspect}`,
+            `For each concept provide:`,
+            `1) "prompt": A rich, character-consistent AI animation prompt specifying ${animationStyle} rendering, expressive faces, vivid color palette, exaggerated cartoon motion, and playful world details for ${duration} (${aspect}).`,
+            `2) "characterDesign": Concise visual character sheet (main hero & sidekick look, outfits, signature colors, props, and expressions) for consistent animation.`,
+            `3) "sceneTimeline": Fun time-stamped shot breakdown matching ${duration} (Bouncy Hook, Funny/Magical Moment, Title Logo Splash & Subscribe/Watch CTA).`,
+            `4) "voiceoverOrText": Playful character dialogues, narrator lines, or rhyming jingle lyrics matching "${voiceFocus}" written strictly in ${language}. ${getScriptInstruction(language)}`,
+            `5) "cameraAndAudio": Animated camera swoops, squash-and-stretch motion cues, cartoon SFX (boings, sparkles, whooshes), and upbeat score notes.`,
+            `6) "promoCaptionAndHashtags": Engaging YouTube Kids / Reels / Family social caption + 6-8 cartoon hashtags in ${language}.`,
+            `7) "negativePrompt": Uncanny photorealism, scary/dark distortions, extra limbs, stiff motion, text glitches.`,
+          ].join('\n'),
+          systemInstruction:
+            'You are ERROREX AI Cartoon & Animation Promo Director. Return JSON containing a "prompts" array with the exact requested count of colorful, engaging cartoon promotion packages tailored to the requested animation style, age group, genre, mood, duration, voice focus, language, and aspect ratio. Do not mention any creator name unsolicited.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              prompts: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    prompt: { type: Type.STRING },
+                    characterDesign: { type: Type.STRING },
+                    sceneTimeline: { type: Type.STRING },
+                    voiceoverOrText: { type: Type.STRING },
+                    cameraAndAudio: { type: Type.STRING },
+                    promoCaptionAndHashtags: { type: Type.STRING },
+                    negativePrompt: { type: Type.STRING },
+                  },
+                  required: [
+                    'prompt',
+                    'characterDesign',
+                    'sceneTimeline',
+                    'voiceoverOrText',
+                    'cameraAndAudio',
+                    'promoCaptionAndHashtags',
+                    'negativePrompt',
+                  ],
+                },
+              },
+            },
+            required: ['prompts'],
+          },
+        });
+
+        const parsed = safeJsonParse<
+          | {
+              prompts?: Array<{
+                prompt?: string;
+                characterDesign?: string;
+                sceneTimeline?: string;
+                voiceoverOrText?: string;
+                cameraAndAudio?: string;
+                promoCaptionAndHashtags?: string;
+                negativePrompt?: string;
+              }>;
+            }
+          | Array<{
+              prompt?: string;
+              characterDesign?: string;
+              sceneTimeline?: string;
+              voiceoverOrText?: string;
+              cameraAndAudio?: string;
+              promoCaptionAndHashtags?: string;
+              negativePrompt?: string;
+            }>
+        >(response.text, { prompts: [] });
+        const rawPrompts = Array.isArray(parsed) ? parsed : parsed.prompts || [];
+        const prompts = rawPrompts
+          .filter((item) => Boolean(item && typeof item.prompt === 'string' && item.prompt.trim()))
+          .slice(0, count)
+          .map((item) => ({
+            prompt: String(item.prompt || '').trim(),
+            characterDesign:
+              String(item.characterDesign || '').trim() ||
+              `Expressive ${animationStyle} lead character tailored for ${ageGroup}, bright friendly colors.`,
+            sceneTimeline:
+              String(item.sceneTimeline || '').trim() || `0-${duration}: Playful intro hook, hero action beat, colorful title card.`,
+            voiceoverOrText: String(item.voiceoverOrText || '').trim() || idea,
+            cameraAndAudio:
+              String(item.cameraAndAudio || '').trim() ||
+              `${animationStyle} camera swoops (${aspect}), bouncy cartoon SFX, cheerful music.`,
+            promoCaptionAndHashtags:
+              String(item.promoCaptionAndHashtags || '').trim() || `${idea.slice(0, 90)} #CartoonPromo #KidsAnimation`,
+            negativePrompt:
+              String(item.negativePrompt || '').trim() ||
+              'uncanny photorealism, creepy faces, extra limbs, dull colors, watermark',
+          }));
+        if (prompts.length === 0) {
+          res.status(502).json({ error: 'ERROREX could not craft cartoon promo concepts right now. Please try again.' });
+          return;
+        }
+        res.json({ structured: { prompts } });
+        return;
+      }
+
       let systemInstruction =
-        `You are ERROREX AI. Write clean, evocative, original output with refined formatting.\n${CREATOR_IDENTITY_RULE}`;
+        `You are ERROREX AI. Write clean, evocative, original output with refined formatting.\n${CREATOR_IDENTITY_RULE}\n${studio === 'writer' ? LEGAL_AND_ILLEGAL_GUIDANCE_RULE : ''}`;
       let userPrompt = '';
 
       if (studio === 'writer') {
@@ -3314,12 +4002,51 @@ async function startServer(): Promise<void> {
         systemInstruction =
           'You are ERROREX AI Editorial Rewriter. Output only the polished rewritten version cleanly without preamble or explanation.';
         userPrompt = `Rewrite the following text to be ${mode} in ${language}:${scriptRule}\n\n${originalText}`;
+      } else if (studio === 'drama-episode') {
+        const idea = sanitizeText(params.idea, 3000);
+        const episodeNumber = Math.min(100, Math.max(1, Number(params.episodeNumber) || 1));
+        const episodeFormat = sanitizeText(params.episodeFormat, 60) || 'Full Episode Script & Scenes';
+        const genre = sanitizeText(params.genre, 60) || 'Family & Social Drama';
+        const mood = sanitizeText(params.mood, 50) || 'Emotional';
+        const duration = sanitizeText(params.duration, 50) || '40 Minutes (Standard TV Episode)';
+        const broadcastStyle = sanitizeText(params.broadcastStyle, 80) || 'Pakistani TV Serial Style';
+        const language = sanitizeText(params.language, 40) || 'Urdu';
+        const previousContext = sanitizeText(params.previousContext, 1200);
+        if (!idea) {
+          res.status(400).json({ error: "Tell ERROREX what you'd like to create first." });
+          return;
+        }
+
+        const isPremiere = episodeNumber === 1;
+        const isFinale = episodeNumber === 100;
+        const milestoneNote = isPremiere
+          ? 'This is Episode 1 (Series Premiere) — introduce the core world, main characters, relationships, and the inciting conflict clearly.'
+          : isFinale
+          ? 'This is Episode 100 (Grand Series Finale) — deliver major emotional payoffs, justice/resolution for every arc, and an unforgettable ending.'
+          : `This is Episode ${episodeNumber} out of 100 — pace the serialized story naturally for Episode ${episodeNumber}, advancing ongoing conflicts and building toward a gripping cliffhanger for Episode ${episodeNumber + 1}.`;
+
+        systemInstruction =
+          'You are ERROREX AI Television Drama Writer & Showrunner. Write gripping, emotionally authentic serialized drama episodes with vivid scene headings, natural high-impact dialogues, subtle character expressions, dramatic turning points, and compelling cliffhangers. Format cleanly in Markdown with ## Drama Title — Episode [N] / 100, ### Episode Overview, ### Cast & Characters in This Episode, ### Previously On... (if applicable), ### Scene-by-Scene Script & Dialogues, ### Peak Climax / Cliffhanger, and ### Next Episode Promo Teaser. Do not mention any creator name unsolicited.';
+        userPrompt = [
+          `Write a complete ${episodeFormat} for **Episode ${episodeNumber} (of 100)** in ${language}.`,
+          `Drama Idea / Core Storyline: ${idea}`,
+          previousContext ? `Previous Episode Context / Continuity: ${previousContext}` : '',
+          `Genre / Drama Type: ${genre}`,
+          `Mood / Tone: ${mood}`,
+          `Target Episode Length / Runtime: ${duration}`,
+          `Broadcast / Production Style: ${broadcastStyle}`,
+          milestoneNote,
+          `Include realistic character names, natural spoken dialogues with brief [Camera / Expression / BGM] cues, a dramatic twist, and a promo teaser at the end.`,
+          getScriptInstruction(language),
+        ]
+          .filter(Boolean)
+          .join('\n\n');
       } else {
         res.status(400).json({ error: 'Unknown creative studio selected.' });
         return;
       }
 
-      const isLongCreative = studio === 'novels' || studio === 'stories';
+      const isLongCreative = studio === 'novels' || studio === 'stories' || studio === 'drama-episode';
       const response = await generateWithSmartFallback(ai, {
         contents: userPrompt,
         systemInstruction: `${systemInstruction}\n${CREATOR_IDENTITY_RULE}`,
@@ -3352,7 +4079,11 @@ async function startServer(): Promise<void> {
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
-    app.get('*', (_req: Request, res: Response) => {
+    app.get('*', (req: Request, res: Response) => {
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({ error: 'Endpoint not found.' });
+        return;
+      }
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
@@ -3374,15 +4105,21 @@ async function startServer(): Promise<void> {
   httpServer.on('upgrade', (request, socket, head) => {
     const reqUrl = request.url || '';
     if (reqUrl.startsWith('/ws/voice-live')) {
-      const authUser = getAuthenticatedUser(request);
-      if (!authUser) {
-        socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
-        socket.destroy();
-        return;
-      }
-      wss.handleUpgrade(request, socket, head, (clientWs) => {
-        wss.emit('connection', clientWs, request);
-      });
+      void getAuthenticatedUser(request)
+        .then((authUser) => {
+          if (!authUser) {
+            socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+            socket.destroy();
+            return;
+          }
+          wss.handleUpgrade(request, socket, head, (clientWs) => {
+            wss.emit('connection', clientWs, request);
+          });
+        })
+        .catch(() => {
+          socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+          socket.destroy();
+        });
     } else {
       socket.destroy();
     }
@@ -3523,17 +4260,17 @@ async function startServer(): Promise<void> {
       const lookupBookKnowledgeTool: FunctionDeclaration = {
         name: 'lookup_book_knowledge',
         description:
-          'Look up authentic information AND optionally real reference photos about any book (Islamic books, Quran Tafsir, Hadith books like Sahih Bukhari/Muslim/Hisn al-Muslim, Manzil, Masnoon Duas, Ruqyah, world literature, or historical/right-vs-wrong facts about dark folklore books). Set includePhoto=true whenever the user asks for a photo, pic, cover, tasveer, or "riyal photo" of the book.',
+          'Look up authentic information AND optionally real reference photos for ANY topic, place, object, legal concept, or book. ONLY set includePhoto=true when the user EXPLICITLY asks for a photo, picture, cover, or tasveer — NEVER set includePhoto=true on your own if the user did not ask for a photo.',
         parameters: {
           type: Type.OBJECT,
           properties: {
             topic: {
               type: Type.STRING,
-              description: 'The book title, Islamic topic, protection dua, or scholarly question to verify.',
+              description: 'The exact subject, object, place, topic, or book title the user asked about.',
             },
             includePhoto: {
               type: Type.BOOLEAN,
-              description: 'True if the user wants to see or receive a real photo/cover of the book.',
+              description: 'Set true ONLY if the user explicitly asked for a photo/picture/tasveer; otherwise false.',
             },
           },
           required: ['topic'],
@@ -3548,10 +4285,12 @@ async function startServer(): Promise<void> {
         getEmotionInstruction(emotion),
         VOICE_PERFORMANCE_RULE,
         BOOK_AND_SPIRITUAL_KNOWLEDGE_RULE,
+        LEGAL_AND_ILLEGAL_GUIDANCE_RULE,
+        PHOTO_WITH_DETAILS_RULE,
         [
-          'LIVE VOICE CALL, BOOKS, NAAT, NOVEL & MUSIC TOOL RULES:',
+          'LIVE VOICE CALL, BOOKS, PHOTOS, NAAT, NOVEL & MUSIC TOOL RULES:',
           '- For normal chat: listen carefully and reply warmly in 1 to 2 natural spoken sentences.',
-          '- BOOKS, ISLAMIC REFERENCES, PHOTOS, RIGHT VS WRONG & SAFE PROTECTION: Call lookup_book_knowledge whenever the user asks about any book, asks "is mein kya likha hai / aise kaise hoga / is se kya hota hai", asks for a photo/tasveer/cover of a book (pass includePhoto: true!), or asks about Islamic rulings, Hadith, Quran Surah, Ruqyah, or dark/occult book history. If photoShownOnScreen is true in the tool response, tell the user warmly that the real photo is shown on their screen and walk them cleanly through what the book contains, how authentic practice works, and its spiritual purpose. If they ask for taweez/jadu to KILL or HARM someone, gently decline the harming/killing request and immediately give authentic Quranic/Sunnah Duas for personal protection (Hifazat).',
+          '- BOOKS, TOPICS, REAL PHOTOS & COMPLETE DETAILS: Call lookup_book_knowledge whenever the user asks about a specific book, place, object, Islamic topic, or says "iski photo k sath complete details btao". ONLY pass includePhoto: true if the user explicitly asked for a photo/tasveer/picture (NEVER send photos unrequested!). Pass the exact requested subject in topic. If photoShownOnScreen is true, tell the user warmly that the real photo(s) of that exact subject are shown on screen and give complete details directly on what was asked.',
           '- NAAT / SONG PLAYBACK REQUESTS ("koi naat play kr do", "[name] naat/song play/chalao/lagao"): ALWAYS call play_background_song immediately! If the user said "koi naat play kr do" without a title, call play_background_song with query "Tajdar e Haram Atif Aslam" and kind "naat". After it returns playing, confirm briefly in 1 warm sentence so they can listen peacefully.',
           '- NAAT / SONG / GHAZAL / POETRY RECITATION REQUESTS ("koi naat sunao", "gaana gao", "ghazal sunao"): Call start_musical_accompaniment first, then recite/sing a COMPLETE heartfelt 4–6 stanza Naat Sharif / Song / Ghazal / Poetry in your voice.',
           '- COMPLETE NOVEL STORYTELLING ("novel ki story sunao", "[novel name] ki story sunao"): If the user names a specific novel, FIRST call lookup_novel_story to get the authentic characters, twists, and ending; then narrate the COMPLETE story from start to finish in vivid, engaging human storytelling prose without cutting short! If they ask for any novel story without a specific book title, tell a complete gripping original novel story from beginning through climax to the final ending without stopping early.',
@@ -3699,19 +4438,19 @@ async function startServer(): Promise<void> {
                   }
                 } else if (call.name === 'lookup_book_knowledge') {
                   const topic = sanitizeText(args.topic, 800);
-                  const includePhoto = Boolean(args.includePhoto) || wantsBookPhoto(topic);
-                  const lookedUp = await lookupBookOrIslamicKnowledge(topic);
-                  let photos: BookPhotoItem[] = [];
-                  if (includePhoto) {
-                    const multiBooks = detectAllKnownBookTitles(topic);
-                    const photoQuery = multiBooks.length > 1 ? topic : lookedUp.suggestedBookTitle || topic;
-                    photos = await resolveBookPhotosAndMeta(photoQuery);
-                    if (photos.length === 0 && photoQuery !== topic) {
-                      photos = await resolveBookPhotosAndMeta(topic);
-                    }
-                    if (photos.length > 0) {
-                      safeSend({ type: 'bookPhotos', photos });
-                    }
+                  const includePhoto = Boolean(args.includePhoto);
+                  const isBook = isBookTopicQuery(topic);
+                  const [lookedUp, photoLookup] = await Promise.all([
+                    isBook ? lookupBookOrIslamicKnowledge(topic) : Promise.resolve(null),
+                    includePhoto ? resolveTopicPhotosAndMeta(topic) : Promise.resolve(null),
+                  ]);
+                  let photos: BookPhotoItem[] = photoLookup?.photos || [];
+                  if (includePhoto && photos.length === 0 && lookedUp?.suggestedBookTitle) {
+                    const retryRes = await resolveTopicPhotosAndMeta(topic, [], lookedUp.suggestedBookTitle);
+                    photos = retryRes.photos;
+                  }
+                  if (photos.length > 0) {
+                    safeSend({ type: 'bookPhotos', photos });
                   }
                   try {
                     liveSession?.sendToolResponse({
@@ -3720,15 +4459,16 @@ async function startServer(): Promise<void> {
                           id: call.id,
                           name: call.name,
                           response: {
-                            status: lookedUp.found ? 'found' : 'general_guidance',
-                            suggestedBookTitle: lookedUp.suggestedBookTitle || topic,
+                            status: lookedUp?.found || photoLookup?.summary ? 'found' : 'general_guidance',
+                            subject: photoLookup?.subject || lookedUp?.suggestedBookTitle || topic,
                             reference:
-                              lookedUp.reference ||
-                              'Use authentic Quran, Sunnah, Ruqyah Shariah, and verified literary/historical knowledge while strictly refusing any harmful/killing rituals.',
+                              lookedUp?.reference ||
+                              photoLookup?.summary ||
+                              'Provide complete, accurate, well-structured factual details along with clear legal/illegal or right/wrong verdicts where applicable.',
                             photoShownOnScreen: photos.length > 0,
                             attachedPhotos: photos.map((p) => `${p.title} (${p.source})`),
                             safetyReminder:
-                              'Tell BOTH the Right and Wrong sides clearly. Under any wrong/prohibited practice (sihr, shirk, harmful taweez, divination), explicitly state right below it that "Yeh wrong hai, aapko yeh nahi karna chahiye". Refuse any request to harm or kill anyone and offer peaceful Islamic protection Duas instead.',
+                              'Give complete details safely. If describing anything wrong or illegal, clearly state at the end that it is wrong/illegal and should not be done.',
                           },
                         },
                       ],
@@ -3813,7 +4553,7 @@ async function startServer(): Promise<void> {
   });
 
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`ERROREX AI server running at http://0.0.0.0:${PORT}`);
+    console.log(`Server listening on http://0.0.0.0:${PORT}`);
   });
 }
 

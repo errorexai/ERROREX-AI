@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AudioLines,
-  BookOpen,
   Captions,
   ExternalLink,
+  Image as ImageIcon,
   Keyboard,
   Mic,
   MicOff,
@@ -2113,8 +2113,8 @@ export const VoiceModeOverlay: React.FC = () => {
           >
             <div className="mb-2 flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--accent)' }}>
-                <BookOpen className="h-3.5 w-3.5" />
-                <span>Real Book Reference Photo{bookPhotos.length > 1 ? 's' : ''}</span>
+                <ImageIcon className="h-3.5 w-3.5" />
+                <span>Reference Photo{bookPhotos.length > 1 ? 's' : ''}</span>
               </div>
               <button
                 type="button"

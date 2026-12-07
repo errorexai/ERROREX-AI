@@ -21,6 +21,9 @@ const CATEGORY_ROUTE_MAP: Record<HistoryCategory, NavRoute> = {
   Rewriter: 'rewriter',
   'Image Prompt': 'image-prompt',
   'Video Prompt': 'video-prompt',
+  'Drama Episode': 'drama-episode',
+  'Film Promote': 'film-promote',
+  'Cartoon Promote': 'cartoon-promote',
 };
 
 function resolveHistoryRoute(item: HistoryItem): NavRoute {
@@ -44,6 +47,9 @@ const HISTORY_CATEGORIES: Array<'All' | HistoryCategory> = [
   'Rewriter',
   'Image Prompt',
   'Video Prompt',
+  'Drama Episode',
+  'Film Promote',
+  'Cartoon Promote',
 ];
 
 export const HistoryPage: React.FC = () => {
@@ -428,6 +434,9 @@ export const FavoritesPage: React.FC = () => {
             'Rewriter',
             'Image Prompt',
             'Video Prompt',
+            'Drama Episode',
+            'Film Promote',
+            'Cartoon Promote',
           ] as const).map((cat) => (
             <button
               key={cat}

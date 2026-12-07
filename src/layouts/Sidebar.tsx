@@ -4,6 +4,7 @@ import {
   Bookmark,
   BookMarked,
   BookOpen,
+  Clapperboard,
   Clock,
   Feather,
   FileText,
@@ -19,7 +20,9 @@ import {
   ScrollText,
   Settings,
   Share2,
+  Smile,
   Sparkles,
+  Tv,
   User,
   Video,
   X,
@@ -54,6 +57,9 @@ const CREATE_NAV: NavItemConfig[] = [
   { route: 'rewriter', label: 'Rewriter', icon: RefreshCw },
   { route: 'image-prompt', label: 'Image Prompt', icon: ImageIcon },
   { route: 'video-prompt', label: 'Video Prompt', icon: Film },
+  { route: 'drama-episode', label: 'Drama Episode', icon: Tv },
+  { route: 'film-promote', label: 'Film Promote', icon: Clapperboard },
+  { route: 'cartoon-promote', label: 'Cartoon Promote', icon: Smile },
 ];
 
 const MY_SPACE_NAV: NavItemConfig[] = [

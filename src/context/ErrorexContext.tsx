@@ -543,6 +543,12 @@ export function mapRouteToCategory(route: NavRoute): HistoryCategory {
       return 'Image Prompt';
     case 'video-prompt':
       return 'Video Prompt';
+    case 'drama-episode':
+      return 'Drama Episode';
+    case 'film-promote':
+      return 'Film Promote';
+    case 'cartoon-promote':
+      return 'Cartoon Promote';
     default:
       return 'Chat';
   }

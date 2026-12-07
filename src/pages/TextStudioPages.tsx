@@ -278,7 +278,7 @@ export const AIWriterPage: React.FC = () => {
                   color: 'var(--text-primary)',
                 }}
               >
-                {['Professional', 'Friendly', 'Creative', 'Persuasive', 'Emotional', 'Simple'].map((t) => (
+                {['Professional', 'Friendly', 'Creative', 'Persuasive', 'Emotional', 'Funny', 'Sad', 'Simple'].map((t) => (
                   <option key={t}>{t}</option>
                 ))}
               </select>
@@ -517,7 +517,7 @@ export const PoetryStudioPage: React.FC = () => {
               Mood
             </label>
             <div className="flex flex-wrap gap-1.5">
-              {['Love', 'Sad', 'Romantic', 'Emotional', 'Heartbreak', 'Attitude', 'Friendship', 'Motivational'].map(
+              {['Love', 'Sad', 'Romantic', 'Emotional', 'Funny', 'Heartbreak', 'Attitude', 'Friendship', 'Motivational'].map(
                 (m) => (
                   <button
                     key={m}
@@ -787,7 +787,7 @@ export const GhazalStudioPage: React.FC = () => {
                   color: 'var(--text-primary)',
                 }}
               >
-                {['Romantic', 'Melancholic', 'Philosophical', 'Heartbreak', 'Longing', 'Sufi'].map((m) => (
+                {['Romantic', 'Melancholic', 'Sad', 'Funny', 'Philosophical', 'Heartbreak', 'Longing', 'Sufi'].map((m) => (
                   <option key={m}>{m}</option>
                 ))}
               </select>
@@ -956,6 +956,7 @@ const SONG_MODES = [
   'Heartbreak',
   'Emotional',
   'Happy',
+  'Funny',
   'Motivational',
   'Sufi / Spiritual',
   'Chill',
@@ -1569,7 +1570,7 @@ export const ScriptStudioPage: React.FC = () => {
                   color: 'var(--text-primary)',
                 }}
               >
-                {['Creative', 'Storytelling', 'Educational', 'High-Energy', 'Professional', 'Funny'].map((t) => (
+                {['Creative', 'Storytelling', 'Educational', 'High-Energy', 'Professional', 'Emotional', 'Funny', 'Sad'].map((t) => (
                   <option key={t}>{t}</option>
                 ))}
               </select>
@@ -1649,6 +1650,7 @@ const STORY_TONES = [
   'Dark / Scary',
   'Inspirational',
   'Funny',
+  'Sad',
   'Classic',
 ];
 
@@ -1874,6 +1876,8 @@ const NOVEL_CATEGORIES = [
 
 const NOVEL_TONES = [
   'Emotional & Deep',
+  'Comedy & Funny',
+  'Sad & Heart-Touching',
   'Suspenseful',
   'Classic Urdu Digest',
   'Poetic & Literary',

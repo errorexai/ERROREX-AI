@@ -330,6 +330,27 @@ export const SEARCHABLE_TOOLS: SearchableTool[] = [
     keywords: ['video', 'prompt', 'promote', 'promo', 'reels', 'tiktok', 'youtube', 'veo', 'sora', 'runway', 'time', 'language'],
   },
   {
+    route: 'drama-episode',
+    label: 'Drama Episode Studio',
+    section: 'Create',
+    description: 'Write TV & web drama episodes (Episodes 1 to 100) across 10 languages, genres, and moods',
+    keywords: ['drama', 'episode', '100', 'serial', 'script', 'pakistani drama', 'hum', 'geo', 'ary', 'cliffhanger', 'promo'],
+  },
+  {
+    route: 'film-promote',
+    label: 'Film Promote Studio',
+    section: 'Create',
+    description: 'Craft film trailers, teasers, mood-driven cinema promos, duration timelines & captions in 10 languages',
+    keywords: ['film', 'movie', 'promote', 'trailer', 'teaser', 'cinema', 'mood', 'time', 'poster', 'reel'],
+  },
+  {
+    route: 'cartoon-promote',
+    label: 'Cartoon Promote Studio',
+    section: 'Create',
+    description: 'Create 3D/2D cartoon promos, character sheets, kids age-group hooks, voiceover & jingles',
+    keywords: ['cartoon', 'animation', '3d', 'pixar', '2d', 'anime', 'kids', 'promote', 'jingle', 'character'],
+  },
+  {
     route: 'history',
     label: 'History',
     section: 'My Space',

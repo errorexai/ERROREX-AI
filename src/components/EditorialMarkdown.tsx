@@ -120,7 +120,7 @@ export const EditorialMarkdown: React.FC<EditorialMarkdownProps> = React.memo(({
     const imgMatch = line.match(/^!\[([^\]]*)\]\((https:\/\/[^)\s]+)\)$/);
     if (imgMatch && isSafeHttpsUrl(imgMatch[2])) {
       flushList(`list-${index}`);
-      const altText = imgMatch[1].trim() || 'Book photo';
+      const altText = imgMatch[1].trim() || 'Reference photo';
       const imgUrl = imgMatch[2].trim();
       elements.push(
         <figure

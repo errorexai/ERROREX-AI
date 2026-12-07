@@ -17,6 +17,11 @@ import { AIVoicePage } from './pages/AIVoicePage';
 import { ChatWorkspacePage } from './pages/ChatWorkspacePage';
 import { DraftsPage, FavoritesPage, HistoryPage } from './pages/MySpacePages';
 import {
+  CartoonPromotePage,
+  DramaEpisodePage,
+  FilmPromotePage,
+} from './pages/EntertainmentStudioPages';
+import {
   ContentIdeasPage,
   HashtagsPage,
   ImagePromptPage,
@@ -116,6 +121,12 @@ const WorkspaceRouter: React.FC = () => {
         return <ImagePromptPage />;
       case 'video-prompt':
         return <VideoPromptPage />;
+      case 'drama-episode':
+        return <DramaEpisodePage />;
+      case 'film-promote':
+        return <FilmPromotePage />;
+      case 'cartoon-promote':
+        return <CartoonPromotePage />;
       case 'history':
         return <HistoryPage />;
       case 'favorites':

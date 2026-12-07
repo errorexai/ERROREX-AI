@@ -67,6 +67,9 @@ export interface StudioRequestPayload {
     | 'rewriter'
     | 'image-prompt'
     | 'video-prompt'
+    | 'drama-episode'
+    | 'film-promote'
+    | 'cartoon-promote'
     | 'stories'
     | 'novels';
   params: Record<string, unknown>;
@@ -110,6 +113,26 @@ export interface VideoPromptResult {
   sceneTimeline: string;
   voiceoverOrText: string;
   cameraAndAudio: string;
+  negativePrompt: string;
+}
+
+export interface FilmPromoteResult {
+  prompt: string;
+  tagline: string;
+  sceneTimeline: string;
+  voiceoverOrText: string;
+  cameraAndAudio: string;
+  promoCaptionAndHashtags: string;
+  negativePrompt: string;
+}
+
+export interface CartoonPromoteResult {
+  prompt: string;
+  characterDesign: string;
+  sceneTimeline: string;
+  voiceoverOrText: string;
+  cameraAndAudio: string;
+  promoCaptionAndHashtags: string;
   negativePrompt: string;
 }
 
@@ -288,6 +311,22 @@ export const aiService = {
   async generateVideoPrompt(params: Record<string, unknown>): Promise<VideoPromptResult[]> {
     const data = await postJson<{ structured: { prompts?: VideoPromptResult[] } }>('/api/ai/studio', {
       studio: 'video-prompt',
+      params,
+    });
+    return data.structured?.prompts || [];
+  },
+
+  async generateFilmPromote(params: Record<string, unknown>): Promise<FilmPromoteResult[]> {
+    const data = await postJson<{ structured: { prompts?: FilmPromoteResult[] } }>('/api/ai/studio', {
+      studio: 'film-promote',
+      params,
+    });
+    return data.structured?.prompts || [];
+  },
+
+  async generateCartoonPromote(params: Record<string, unknown>): Promise<CartoonPromoteResult[]> {
+    const data = await postJson<{ structured: { prompts?: CartoonPromoteResult[] } }>('/api/ai/studio', {
+      studio: 'cartoon-promote',
       params,
     });
     return data.structured?.prompts || [];

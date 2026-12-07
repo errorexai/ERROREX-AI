@@ -209,7 +209,7 @@ export const SocialMediaStudioPage: React.FC = () => {
                 color: 'var(--text-primary)',
               }}
             >
-              {['Creative', 'Professional', 'Persuasive', 'Emotional', 'Funny', 'Attitude'].map((t) => (
+              {['Creative', 'Professional', 'Persuasive', 'Emotional', 'Funny', 'Sad', 'Attitude'].map((t) => (
                 <option key={t}>{t}</option>
               ))}
             </select>
@@ -930,6 +930,7 @@ const REWRITE_MODES = [
   'Friendly',
   'Emotional',
   'Funny',
+  'Sad',
   'Shorter',
   'Longer',
   'More Engaging',
