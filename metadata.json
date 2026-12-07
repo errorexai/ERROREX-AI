@@ -1,0 +1,6 @@
+{
+  "name": "ERROREX AI",
+  "description": "Create Anything. Write Everything. Your clean editorial AI creative studio for writing, poetry, ghazals, songs, scripts, and social content.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
