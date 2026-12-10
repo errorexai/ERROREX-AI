@@ -48,6 +48,8 @@ const DRAMA_EPISODE_FORMATS = [
 const DRAMA_GENRES = [
   'Family & Social Drama',
   'Romantic Drama',
+  'Horror',
+  'Revenge',
   'Revenge & Suspense',
   'Emotional Tragedy',
   'Comedy Drama',
@@ -551,6 +553,8 @@ export const DramaEpisodePage: React.FC = () => {
 // 2. FILM PROMOTE STUDIO
 const FILM_GENRES = [
   'Action / Thriller',
+  'Horror',
+  'Revenge',
   'Romantic',
   'Family Drama',
   'Comedy',

@@ -19,7 +19,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const PRIMARY_MODEL = 'gemini-3.1-flash-lite';
+const PRIMARY_MODEL = 'gemini-3.5-flash-lite';
 const FALLBACK_MODEL = 'gemini-4-hydrogen';
 
 function getAiClient(): GoogleGenAI {
@@ -104,6 +104,20 @@ function isQuotaOrRateError(err: unknown): boolean {
   return msg.includes('RESOURCE_EXHAUSTED') || msg.includes('"code":429') || msg.includes(' 429 ');
 }
 
+function isNotFoundError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.includes('NOT_FOUND') || msg.includes('"code":404');
+}
+
+function extractRetryDelaySeconds(err: unknown): number | null {
+  const msg = err instanceof Error ? err.message : String(err);
+  const retryMatch = msg.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/);
+  if (retryMatch?.[1]) return Math.ceil(Number(retryMatch[1]));
+  const textMatch = msg.match(/Please retry in (\d+(?:\.\d+)?)s/i);
+  if (textMatch?.[1]) return Math.ceil(Number(textMatch[1]));
+  return null;
+}
+
 const modelCooldownUntil = new Map<string, number>();
 
 function isDailyQuotaExhausted(err: unknown): boolean {
@@ -112,16 +126,24 @@ function isDailyQuotaExhausted(err: unknown): boolean {
   if (msg.includes('PerDay') || msg.includes('per_day') || msg.includes('GenerateRequestsPerDay')) {
     return true;
   }
-  const retryMatch = msg.match(/"retryDelay"\s*:\s*"(\d+)s"/);
-  return Boolean(retryMatch && Number(retryMatch[1]) > 120);
+  const retrySec = extractRetryDelaySeconds(err);
+  return Boolean(retrySec && retrySec > 120);
 }
 
 function markModelCooldownIfDailyQuota(model: string, err: unknown): void {
-  if (!isDailyQuotaExhausted(err)) return;
-  const msg = err instanceof Error ? err.message : String(err);
-  const retryMatch = msg.match(/"retryDelay"\s*:\s*"(\d+)s"/);
-  const retryMs = retryMatch ? Math.min(Number(retryMatch[1]) * 1000, 5 * 60 * 1000) : 5 * 60 * 1000;
-  modelCooldownUntil.set(model, Date.now() + Math.max(60_000, retryMs));
+  if (isNotFoundError(err)) {
+    modelCooldownUntil.set(model, Date.now() + 10 * 60 * 1000);
+    return;
+  }
+  if (!isQuotaOrRateError(err)) return;
+  const retrySec = extractRetryDelaySeconds(err);
+  if (isDailyQuotaExhausted(err)) {
+    const retryMs = retrySec ? Math.min(retrySec * 1000, 5 * 60 * 1000) : 5 * 60 * 1000;
+    modelCooldownUntil.set(model, Date.now() + Math.max(60_000, retryMs));
+    return;
+  }
+  const waitMs = retrySec ? Math.max(15_000, Math.min((retrySec + 2) * 1000, 120_000)) : 30_000;
+  modelCooldownUntil.set(model, Date.now() + waitMs);
 }
 
 function isModelCoolingDown(model: string): boolean {
@@ -135,10 +157,9 @@ function isModelCoolingDown(model: string): boolean {
 }
 
 function isTransientError(err: unknown): boolean {
-  if (isDailyQuotaExhausted(err)) return false;
+  if (isQuotaOrRateError(err) || isNotFoundError(err)) return false;
   const msg = err instanceof Error ? err.message : String(err);
   return (
-    isQuotaOrRateError(err) ||
     msg.includes('UNAVAILABLE') ||
     msg.includes('DEADLINE_EXCEEDED') ||
     msg.includes('INTERNAL') ||
@@ -155,9 +176,9 @@ async function withRetry<T>(
   fn: () => Promise<T>,
   options: { maxAttempts?: number; baseDelayMs?: number; retryBudgetMs?: number } = {}
 ): Promise<T> {
-  const maxAttempts = options.maxAttempts ?? 4;
-  const baseDelayMs = options.baseDelayMs ?? 900;
-  const retryBudgetMs = options.retryBudgetMs ?? 38_000;
+  const maxAttempts = options.maxAttempts ?? 3;
+  const baseDelayMs = options.baseDelayMs ?? 700;
+  const retryBudgetMs = options.retryBudgetMs ?? 28_000;
   const startedAt = Date.now();
   let lastErr: unknown;
 
@@ -169,7 +190,8 @@ async function withRetry<T>(
       const elapsed = Date.now() - startedAt;
       if (
         isAuthError(err) ||
-        isDailyQuotaExhausted(err) ||
+        isQuotaOrRateError(err) ||
+        isNotFoundError(err) ||
         !isTransientError(err) ||
         attempt === maxAttempts ||
         elapsed >= retryBudgetMs
@@ -177,7 +199,7 @@ async function withRetry<T>(
         throw err;
       }
       const jitter = Math.floor(Math.random() * 350);
-      const waitMs = Math.min(baseDelayMs * attempt + jitter, 3200);
+      const waitMs = Math.min(baseDelayMs * attempt + jitter, 2800);
       if (elapsed + waitMs >= retryBudgetMs) {
         throw err;
       }
@@ -223,10 +245,25 @@ function isSoftCoolingDown(model: string): boolean {
 
 function getOrderedCandidateModels(): string[] {
   const active = [PRIMARY_MODEL, FALLBACK_MODEL].filter((m) => !isModelCoolingDown(m));
-  const pool = active.length > 0 ? active : [PRIMARY_MODEL];
-  const healthy = pool.filter((m) => !isSoftCoolingDown(m));
-  const cooling = pool.filter((m) => isSoftCoolingDown(m));
+  if (active.length === 0) {
+    return [];
+  }
+  const healthy = active.filter((m) => !isSoftCoolingDown(m));
+  const cooling = active.filter((m) => isSoftCoolingDown(m));
   return [...healthy, ...cooling];
+}
+
+function getSoonestCooldownWaitSeconds(): number {
+  const now = Date.now();
+  let minRemaining = Infinity;
+  for (const model of [PRIMARY_MODEL, FALLBACK_MODEL]) {
+    const until = modelCooldownUntil.get(model);
+    if (until && until > now) {
+      minRemaining = Math.min(minRemaining, until - now);
+    }
+  }
+  if (!Number.isFinite(minRemaining)) return 25;
+  return Math.max(5, Math.min(90, Math.ceil(minRemaining / 1000)));
 }
 
 let ttsDailyCooldownUntil = 0;
@@ -283,76 +320,20 @@ async function generateWithSmartFallback(
   };
 
   const candidates = getOrderedCandidateModels();
+  if (candidates.length === 0) {
+    const waitSec = getSoonestCooldownWaitSeconds();
+    throw new Error(`RESOURCE_EXHAUSTED: "retryDelay":"${waitSec}s"`);
+  }
+
   let transientErr: unknown;
   let quotaErr: unknown;
-
-  if (params.hedgedFastMode && candidates.length >= 2) {
-    const primary = candidates[0];
-    const backup = candidates[1];
-    const primaryMs = params.primaryTimeoutMs ?? 18_000;
-    const backupMs = params.fallbackTimeoutMs ?? 18_000;
-
-    const runUnary = async (model: string, timeoutMs: number, retries: number) => {
-      try {
-        const res = await withRetry(
-          () =>
-            withTimeout(
-              ai.models.generateContent({
-                model,
-                contents: params.contents as never,
-                config: buildConfig(model) as never,
-              }),
-              timeoutMs,
-              model
-            ),
-          { maxAttempts: retries, baseDelayMs: 400, retryBudgetMs: timeoutMs }
-        );
-        if (!res.text?.trim()) {
-          throw new Error(`UNAVAILABLE: ${model} returned empty response.`);
-        }
-        return res;
-      } catch (err) {
-        if (isAuthError(err)) throw err;
-        if (isDailyQuotaExhausted(err)) {
-          markModelCooldownIfDailyQuota(model, err);
-        } else {
-          markTransientSoftCooldown(model);
-        }
-        throw err;
-      }
-    };
-
-    try {
-      const primaryPromise = runUnary(primary, primaryMs, 1);
-      const winnerOrHedge = await Promise.race([
-        primaryPromise.then((res) => ({ kind: 'ok' as const, res })),
-        new Promise<{ kind: 'hedge' }>((resolve) => setTimeout(() => resolve({ kind: 'hedge' }), 2_200)),
-      ]).catch(() => ({ kind: 'hedge' as const }));
-
-      if (winnerOrHedge.kind === 'ok') {
-        return winnerOrHedge.res;
-      }
-
-      const backupPromise = runUnary(backup, backupMs, 2);
-      return await Promise.any([primaryPromise, backupPromise]);
-    } catch (aggErr) {
-      if (isAuthError(aggErr)) throw aggErr;
-      if (aggErr instanceof AggregateError && aggErr.errors.length > 0) {
-        const authErr = aggErr.errors.find((e) => isAuthError(e));
-        if (authErr) throw authErr;
-        const nonQuotaErr = aggErr.errors.find((e) => !isDailyQuotaExhausted(e));
-        throw nonQuotaErr ?? aggErr.errors[aggErr.errors.length - 1];
-      }
-      throw aggErr;
-    }
-  }
 
   for (let i = 0; i < candidates.length; i++) {
     const model = candidates[i];
     const hasBackup = i < candidates.length - 1;
     const timeoutMs = i === 0 ? params.primaryTimeoutMs ?? 20_000 : params.fallbackTimeoutMs ?? 24_000;
-    const maxAttempts = hasBackup ? 2 : 3;
-    const retryBudgetMs = params.retryBudgetMs ?? (hasBackup ? 22_000 : 30_000);
+    const maxAttempts = hasBackup ? 2 : 2;
+    const retryBudgetMs = params.retryBudgetMs ?? (hasBackup ? 20_000 : 26_000);
     try {
       const res = await withRetry(
         () =>
@@ -365,7 +346,7 @@ async function generateWithSmartFallback(
             timeoutMs,
             model
           ),
-        { maxAttempts, baseDelayMs: hasBackup ? 350 : 750, retryBudgetMs }
+        { maxAttempts, baseDelayMs: hasBackup ? 350 : 650, retryBudgetMs }
       );
       if (res.text?.trim()) {
         return res;
@@ -374,7 +355,7 @@ async function generateWithSmartFallback(
       if (isAuthError(err)) {
         throw err;
       }
-      if (isDailyQuotaExhausted(err)) {
+      if (isQuotaOrRateError(err) || isNotFoundError(err)) {
         markModelCooldownIfDailyQuota(model, err);
         quotaErr = err;
       } else {
@@ -422,64 +403,21 @@ async function generateStreamWithSmartFallback(
   }
 ) {
   const candidates = getOrderedCandidateModels();
+  if (candidates.length === 0) {
+    const waitSec = getSoonestCooldownWaitSeconds();
+    throw new Error(`RESOURCE_EXHAUSTED: "retryDelay":"${waitSec}s"`);
+  }
+
   let transientErr: unknown;
   let quotaErr: unknown;
-
-  // In fastVoiceMode, use staggered hedging: try primary first, and if it hasn't
-  // produced its first token within 2.2s, launch backup in parallel and take the winner.
-  if (params.fastVoiceMode && candidates.length >= 2) {
-    const primary = candidates[0];
-    const backup = candidates[1];
-
-    const attemptModel = async (model: string, timeoutMs: number, retries = 2, baseDelayMs = 450) => {
-      try {
-        return await withRetry(
-          () => openAndPrimeStream(ai, model, params.contents, params.systemInstruction, timeoutMs),
-          { maxAttempts: retries, baseDelayMs, retryBudgetMs: timeoutMs }
-        );
-      } catch (err) {
-        if (isAuthError(err)) throw err;
-        if (isDailyQuotaExhausted(err)) {
-          markModelCooldownIfDailyQuota(model, err);
-        } else {
-          markTransientSoftCooldown(model);
-        }
-        throw err;
-      }
-    };
-
-    try {
-      const primaryPromise = attemptModel(primary, 14_000, 1, 350);
-      const winnerOrHedge = await Promise.race([
-        primaryPromise.then((res) => ({ kind: 'stream' as const, res })),
-        new Promise<{ kind: 'hedge' }>((resolve) => setTimeout(() => resolve({ kind: 'hedge' }), 500)),
-      ]).catch(() => ({ kind: 'hedge' as const }));
-
-      if (winnerOrHedge.kind === 'stream') {
-        return winnerOrHedge.res;
-      }
-
-      const backupPromise = attemptModel(backup, 15_000, 2, 450);
-      return await Promise.any([primaryPromise, backupPromise]);
-    } catch (aggErr) {
-      if (isAuthError(aggErr)) throw aggErr;
-      if (aggErr instanceof AggregateError && aggErr.errors.length > 0) {
-        const authErr = aggErr.errors.find((e) => isAuthError(e));
-        if (authErr) throw authErr;
-        const nonQuotaErr = aggErr.errors.find((e) => !isDailyQuotaExhausted(e));
-        throw nonQuotaErr ?? aggErr.errors[aggErr.errors.length - 1];
-      }
-      throw aggErr;
-    }
-  }
 
   for (let i = 0; i < candidates.length; i++) {
     const model = candidates[i];
     const hasBackup = i < candidates.length - 1;
     const timeoutMs = params.fastVoiceMode ? 15_000 : i === 0 ? 18_000 : 22_000;
-    const maxAttempts = params.fastVoiceMode ? 2 : hasBackup ? 2 : 3;
-    const baseDelayMs = params.fastVoiceMode ? 250 : hasBackup ? 350 : 750;
-    const retryBudgetMs = params.fastVoiceMode ? 16_000 : 28_000;
+    const maxAttempts = params.fastVoiceMode ? 1 : hasBackup ? 2 : 2;
+    const baseDelayMs = params.fastVoiceMode ? 250 : hasBackup ? 350 : 650;
+    const retryBudgetMs = params.fastVoiceMode ? 16_000 : 24_000;
     try {
       return await withRetry(
         () => openAndPrimeStream(ai, model, params.contents, params.systemInstruction, timeoutMs),
@@ -489,7 +427,7 @@ async function generateStreamWithSmartFallback(
       if (isAuthError(err)) {
         throw err;
       }
-      if (isDailyQuotaExhausted(err)) {
+      if (isQuotaOrRateError(err) || isNotFoundError(err)) {
         markModelCooldownIfDailyQuota(model, err);
         quotaErr = err;
       } else {
@@ -523,9 +461,12 @@ function getUserFriendlyAiErrorMessage(err: unknown): { status: number; error: s
     };
   }
   if (isQuotaOrRateError(err)) {
+    const retrySec = extractRetryDelaySeconds(err);
     return {
       status: 429,
-      error: 'Too many AI requests right now. Please wait a few seconds and try again.',
+      error: retrySec
+        ? `Too many AI requests right now. Please wait about ${retrySec} seconds and try again.`
+        : 'Too many AI requests right now. Please wait a few seconds and try again.',
     };
   }
   if (message.includes('NOT_FOUND') || message.includes('"code":404')) {
@@ -556,8 +497,12 @@ function getUserFriendlyAiErrorMessage(err: unknown): { status: number; error: s
 
 function handleAiError(res: Response, err: unknown): void {
   const message = err instanceof Error ? err.message : String(err);
-  console.error('[ERROREX AI Server Error]:', message);
   const mapped = getUserFriendlyAiErrorMessage(err);
+  if (mapped.status === 429 || mapped.status === 401 || mapped.status === 503) {
+    console.warn('[ERROREX AI Notice]:', mapped.status, mapped.error);
+  } else {
+    console.error('[ERROREX AI Server Error]:', message.slice(0, 260));
+  }
   if (mapped.includeDetail) {
     res.status(mapped.status).json({ error: mapped.error, detail: message.slice(0, 220) });
   } else {
@@ -1644,15 +1589,21 @@ async function lookupNovelStoryPlot(novelTitle: string): Promise<{ found: boolea
   if (!cleanTitle) {
     return { found: false, title: '', outline: '' };
   }
+  const lookupModel = getOrderedCandidateModels()[0];
+  if (!lookupModel) {
+    return { found: false, title: cleanTitle, outline: '' };
+  }
   try {
     const ai = getAiClient();
     const res = await withTimeout(
       ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: lookupModel,
         contents: `Give a clear, accurate, complete story outline (main characters, beginning, central conflict, key twists, climax, and full ending) for the novel "${cleanTitle}". Include authentic details if it is a famous Urdu or English novel. Keep it concise in plain text (about 180-280 words). If no real published novel with this exact title is found, reply with "ORIGINAL_STORY_OK".`,
         config: {
           tools: [{ googleSearch: {} }],
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          thinkingConfig: {
+            thinkingLevel: lookupModel === 'gemini-4-hydrogen' ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL,
+          },
         },
       }),
       6_500,
@@ -1663,7 +1614,8 @@ async function lookupNovelStoryPlot(novelTitle: string): Promise<{ found: boolea
       return { found: false, title: cleanTitle, outline: '' };
     }
     return { found: true, title: cleanTitle, outline: text };
-  } catch {
+  } catch (err) {
+    markModelCooldownIfDailyQuota(lookupModel, err);
     return { found: false, title: cleanTitle, outline: '' };
   }
 }
@@ -1675,12 +1627,20 @@ async function lookupBookOrIslamicKnowledge(
   if (!cleanQ) return { found: false, reference: '', suggestedBookTitle: '' };
   const detectedTitle = detectKnownBookTitle(cleanQ);
   const builtInNotes = getBuiltInBookEncyclopediaContext(cleanQ);
+  const lookupModel = getOrderedCandidateModels()[0];
+  if (!lookupModel) {
+    return {
+      found: Boolean(builtInNotes),
+      reference: builtInNotes,
+      suggestedBookTitle: detectedTitle,
+    };
+  }
 
   try {
     const ai = getAiClient();
     const res = await withTimeout(
       ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: lookupModel,
         contents: [
           `Educational & bibliographic lookup for this query: "${cleanQ}"`,
           'Line 1 MUST be strictly: BOOK_TITLE: <exact best-known real published book title for this topic, e.g., Hisn al-Muslim, Manzil, Sahih al-Bukhari, Riyad-us-Saliheen, Tibb-e-Nabawi, Shams al-Maarif, Kitab al-Jafr, Mujarrabat al-Dayrabi, Amaliyat-e-Ashrafi, Khazina-e-Rohaniyat, Guldasta-e-Taweezat, Ghayat al-Hakim Picatrix, Peer-e-Kamil, or Holy Quran>',
@@ -1691,7 +1651,9 @@ async function lookupBookOrIslamicKnowledge(
         ].join('\n'),
         config: {
           tools: [{ googleSearch: {} }],
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          thinkingConfig: {
+            thinkingLevel: lookupModel === 'gemini-4-hydrogen' ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL,
+          },
         },
       }),
       6_000,
@@ -1709,7 +1671,8 @@ async function lookupBookOrIslamicKnowledge(
       reference: combinedRef,
       suggestedBookTitle: detectedTitle || extracted,
     };
-  } catch {
+  } catch (err) {
+    markModelCooldownIfDailyQuota(lookupModel, err);
     return {
       found: Boolean(builtInNotes),
       reference: builtInNotes,
@@ -1793,16 +1756,19 @@ async function resolveSongTrack(rawQuery: string, kind: SongKind = 'song'): Prom
   const itunes = itunesResult.status === 'fulfilled' ? itunesResult.value : null;
 
   // Fallback to Google Search grounding via Gemini if direct YouTube HTML didn't yield an ID
-  if (!youtubeId) {
+  const songSearchModel = getOrderedCandidateModels()[0];
+  if (!youtubeId && songSearchModel) {
     try {
       const ai = getAiClient();
       const searchRes = await withTimeout(
         ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
+          model: songSearchModel,
           contents: `Find the official YouTube watch URL for "${query}" (${kind}). Return ONLY the youtube.com/watch?v=... URL.`,
           config: {
             tools: [{ googleSearch: {} }],
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            thinkingConfig: {
+              thinkingLevel: songSearchModel === 'gemini-4-hydrogen' ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL,
+            },
           },
         }),
         4500 + 1500,
@@ -1820,8 +1786,8 @@ async function resolveSongTrack(rawQuery: string, kind: SongKind = 'song'): Prom
           break;
         }
       }
-    } catch {
-      // Ignore grounding fallback failures if iTunes preview exists
+    } catch (err) {
+      markModelCooldownIfDailyQuota(songSearchModel, err);
     }
   }
 
@@ -1867,8 +1833,20 @@ interface PublicAccount {
 const DUMMY_PASSWORD_SALT = '00000000000000000000000000000000';
 
 function getSupabaseConfig(): { url: string; key: string } | null {
-  const url = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
-  const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const url = (
+    process.env.SUPABASE_URL ||
+    process.env.NEXT_PUBLIC_SUPABASE_URL ||
+    process.env.VITE_SUPABASE_URL ||
+    ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  const key = (
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_SECRET_KEY ||
+    process.env.SUPABASE_KEY ||
+    ''
+  ).trim();
   if (!url || !key || url.includes('MY_SUPABASE') || key.includes('MY_SUPABASE')) {
     return null;
   }
@@ -1895,10 +1873,10 @@ function writeLocalAccountsStore(accounts: StoredAccount[]): void {
 
 async function findAccountByEmail(email: string): Promise<StoredAccount | null> {
   const sb = getSupabaseConfig();
-  if (sb) {
+  if (sb && !isSupabaseTableMissing('errorex_accounts')) {
     try {
       const res = await fetch(
-        `${sb.url}/rest/v1/errorex_accounts?email=eq.${encodeURIComponent(email)}&select=id,name,email,password_hash,created_at&limit=1`,
+        `${sb.url}/rest/v1/errorex_accounts?email=eq.${encodeURIComponent(email)}&select=*&limit=1`,
         {
           headers: {
             apikey: sb.key,
@@ -1910,35 +1888,41 @@ async function findAccountByEmail(email: string): Promise<StoredAccount | null> 
       if (res.ok) {
         const rows = (await res.json()) as Array<{
           id: string;
-          name: string;
+          name?: string;
           email: string;
           password_hash: string;
-          created_at: string;
+          created_at?: string;
         }>;
         if (rows[0]) {
           return {
             id: rows[0].id,
-            name: rows[0].name,
+            name: rows[0].name || rows[0].email.split('@')[0] || 'User',
             email: rows[0].email,
             passwordHash: rows[0].password_hash,
-            createdAt: rows[0].created_at,
+            createdAt: rows[0].created_at || new Date().toISOString(),
           };
         }
-        return null;
+      } else if (res.status === 404) {
+        const detail = await res.text().catch(() => '');
+        markSupabaseTableMissingIfPgrst205('errorex_accounts', res.status, detail);
       }
     } catch (err) {
       console.warn('[Supabase] email lookup fallback:', err);
     }
   }
-  return readLocalAccountsStore().find((acc) => acc.email === email) || null;
+  const localMatch = readLocalAccountsStore().find((acc) => acc.email === email) || null;
+  if (localMatch && sb && !isSupabaseTableMissing('errorex_accounts')) {
+    void ensureAccountInSupabase(localMatch.id);
+  }
+  return localMatch;
 }
 
 async function findAccountById(id: string): Promise<StoredAccount | null> {
   const sb = getSupabaseConfig();
-  if (sb) {
+  if (sb && !isSupabaseTableMissing('errorex_accounts')) {
     try {
       const res = await fetch(
-        `${sb.url}/rest/v1/errorex_accounts?id=eq.${encodeURIComponent(id)}&select=id,name,email,password_hash,created_at&limit=1`,
+        `${sb.url}/rest/v1/errorex_accounts?id=eq.${encodeURIComponent(id)}&select=*&limit=1`,
         {
           headers: {
             apikey: sb.key,
@@ -1950,55 +1934,55 @@ async function findAccountById(id: string): Promise<StoredAccount | null> {
       if (res.ok) {
         const rows = (await res.json()) as Array<{
           id: string;
-          name: string;
+          name?: string;
           email: string;
           password_hash: string;
-          created_at: string;
+          created_at?: string;
         }>;
         if (rows[0]) {
           return {
             id: rows[0].id,
-            name: rows[0].name,
+            name: rows[0].name || rows[0].email.split('@')[0] || 'User',
             email: rows[0].email,
             passwordHash: rows[0].password_hash,
-            createdAt: rows[0].created_at,
+            createdAt: rows[0].created_at || new Date().toISOString(),
           };
         }
-        return null;
+      } else if (res.status === 404) {
+        const detail = await res.text().catch(() => '');
+        markSupabaseTableMissingIfPgrst205('errorex_accounts', res.status, detail);
       }
     } catch (err) {
       console.warn('[Supabase] id lookup fallback:', err);
     }
   }
-  return readLocalAccountsStore().find((acc) => acc.id === id) || null;
+  const localMatch = readLocalAccountsStore().find((acc) => acc.id === id) || null;
+  if (localMatch && sb && !isSupabaseTableMissing('errorex_accounts')) {
+    void ensureAccountInSupabase(localMatch.id);
+  }
+  return localMatch;
 }
 
 async function createStoredAccount(account: StoredAccount): Promise<'created' | 'conflict'> {
   const sb = getSupabaseConfig();
   if (sb) {
     try {
-      const res = await fetch(`${sb.url}/rest/v1/errorex_accounts`, {
-        method: 'POST',
-        headers: {
-          apikey: sb.key,
-          Authorization: `Bearer ${sb.key}`,
-          'Content-Type': 'application/json',
-          Prefer: 'return=minimal',
-        },
-        body: JSON.stringify({
-          id: account.id,
-          name: account.name,
-          email: account.email,
-          password_hash: account.passwordHash,
-          created_at: account.createdAt,
-        }),
-        signal: AbortSignal.timeout(8_000),
+      const result = await upsertSupabaseRowResilient(sb, 'errorex_accounts', null, {
+        id: account.id,
+        name: account.name,
+        email: account.email,
+        password_hash: account.passwordHash,
+        created_at: account.createdAt,
       });
-      if (res.status === 409) return 'conflict';
-      if (res.ok) return 'created';
-      const errText = await res.text().catch(() => '');
-      if (errText.includes('duplicate') || errText.includes('23505')) return 'conflict';
-      console.warn('[Supabase] insert fallback status:', res.status);
+      if (result.status === 409 || result.detail.includes('duplicate') || result.detail.includes('23505')) {
+        return 'conflict';
+      }
+      if (result.ok) {
+        return 'created';
+      }
+      if (!result.missingTable) {
+        console.warn('[Supabase] errorex_accounts insert failed:', result.status, result.detail.slice(0, 180));
+      }
     } catch (err) {
       console.warn('[Supabase] insert fallback:', err);
     }
@@ -2009,6 +1993,630 @@ async function createStoredAccount(account: StoredAccount): Promise<'created' | 
   }
   writeLocalAccountsStore([...accounts, account]);
   return 'created';
+}
+
+interface WorkspacePayload {
+  settings: Record<string, unknown>;
+  threads: unknown[];
+  activeThreadId: string | null;
+  history: unknown[];
+  favorites: unknown[];
+  drafts: unknown[];
+  notifications: unknown[];
+  updatedAt: string;
+}
+
+interface BackupSummary {
+  threadsCount: number;
+  historyCount: number;
+  favoritesCount: number;
+  draftsCount: number;
+}
+
+interface StoredBackupRecord {
+  id: string;
+  userId: string;
+  label: string;
+  payload: WorkspacePayload;
+  summary: BackupSummary;
+  createdAt: string;
+}
+
+const WORKSPACES_DIR = path.join(DATA_DIR, 'workspaces');
+const BACKUPS_DIR = path.join(DATA_DIR, 'backups');
+
+function resolveUserScopedFile(baseDir: string, userId: string): string | null {
+  const safeId = userId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeId) return null;
+  const resolvedBase = path.resolve(baseDir);
+  const target = path.resolve(resolvedBase, `${safeId}.json`);
+  if (!target.startsWith(resolvedBase + path.sep)) {
+    return null;
+  }
+  return target;
+}
+
+function normalizeWorkspacePayload(raw: unknown): WorkspacePayload {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const settings =
+    obj.settings && typeof obj.settings === 'object' && !Array.isArray(obj.settings)
+      ? (obj.settings as Record<string, unknown>)
+      : {};
+  const threads = Array.isArray(obj.threads) ? obj.threads.slice(0, 120) : [];
+  const activeThreadId =
+    typeof obj.activeThreadId === 'string' && obj.activeThreadId.trim()
+      ? obj.activeThreadId.slice(0, 120)
+      : null;
+  const history = Array.isArray(obj.history) ? obj.history.slice(0, 160) : [];
+  const favorites = Array.isArray(obj.favorites) ? obj.favorites.slice(0, 200) : [];
+  const drafts = Array.isArray(obj.drafts) ? obj.drafts.slice(0, 150) : [];
+  const notifications = Array.isArray(obj.notifications) ? obj.notifications.slice(0, 40) : [];
+  const updatedAt =
+    typeof obj.updatedAt === 'string' && obj.updatedAt.trim()
+      ? obj.updatedAt.slice(0, 64)
+      : new Date().toISOString();
+
+  return {
+    settings,
+    threads,
+    activeThreadId,
+    history,
+    favorites,
+    drafts,
+    notifications,
+    updatedAt,
+  };
+}
+
+function summarizeWorkspace(ws: WorkspacePayload): BackupSummary {
+  return {
+    threadsCount: ws.threads.length,
+    historyCount: ws.history.length,
+    favoritesCount: ws.favorites.length,
+    draftsCount: ws.drafts.length,
+  };
+}
+
+const missingSupabaseTableUntil = new Map<string, number>();
+
+function isSupabaseTableMissing(table: string): boolean {
+  const until = missingSupabaseTableUntil.get(table);
+  if (!until) return false;
+  if (Date.now() >= until) {
+    missingSupabaseTableUntil.delete(table);
+    return false;
+  }
+  return true;
+}
+
+function markSupabaseTableMissingIfPgrst205(table: string, status: number, detail: string): boolean {
+  if (status === 404 && (detail.includes('PGRST205') || detail.includes('Could not find the table'))) {
+    missingSupabaseTableUntil.set(table, Date.now() + 60_000);
+    return true;
+  }
+  return false;
+}
+
+async function upsertSupabaseRowResilient(
+  sb: { url: string; key: string },
+  table: string,
+  onConflict: string | null,
+  row: Record<string, unknown>,
+  timeoutMs = 8_000
+): Promise<{ ok: boolean; status: number; detail: string; missingTable?: boolean }> {
+  if (isSupabaseTableMissing(table)) {
+    return { ok: false, status: 404, detail: 'PGRST205', missingTable: true };
+  }
+
+  const payload: Record<string, unknown> = { ...row };
+  let activeConflict = onConflict;
+
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const endpoint = activeConflict
+      ? `${sb.url}/rest/v1/${table}?on_conflict=${encodeURIComponent(activeConflict)}`
+      : `${sb.url}/rest/v1/${table}`;
+    const prefer = activeConflict ? 'resolution=merge-duplicates,return=minimal' : 'return=minimal';
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        apikey: sb.key,
+        Authorization: `Bearer ${sb.key}`,
+        'Content-Type': 'application/json',
+        Prefer: prefer,
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (res.ok) {
+      return { ok: true, status: res.status, detail: '' };
+    }
+
+    const detail = await res.text().catch(() => '');
+    if (markSupabaseTableMissingIfPgrst205(table, res.status, detail)) {
+      return { ok: false, status: res.status, detail, missingTable: true };
+    }
+
+    const missingColMatch = detail.match(/Could not find the '([^']+)' column/i);
+    if (res.status === 400 && missingColMatch) {
+      const missingCol = missingColMatch[1];
+      if (missingCol === 'user_id' && table === 'errorex_profiles' && 'user_id' in payload) {
+        const uid = payload.user_id;
+        delete payload.user_id;
+        payload.id = uid;
+        activeConflict = 'id';
+        continue;
+      }
+      if (missingCol && missingCol !== 'id' && missingCol !== 'user_id' && missingCol in payload) {
+        delete payload[missingCol];
+        continue;
+      }
+    }
+
+    return { ok: false, status: res.status, detail };
+  }
+
+  return { ok: false, status: 400, detail: 'Exceeded schema fallback attempts' };
+}
+
+async function upsertAccountRowInSupabase(account: StoredAccount): Promise<void> {
+  const sb = getSupabaseConfig();
+  if (!sb) return;
+  try {
+    const result = await upsertSupabaseRowResilient(sb, 'errorex_accounts', 'id', {
+      id: account.id,
+      name: account.name,
+      email: account.email,
+      password_hash: account.passwordHash,
+      created_at: account.createdAt,
+    });
+    if (!result.ok && !result.missingTable) {
+      console.warn('[Supabase] errorex_accounts upsert failed:', result.status, result.detail.slice(0, 180));
+    }
+  } catch (err) {
+    console.warn('[Supabase] errorex_accounts upsert notice:', err);
+  }
+}
+
+async function ensureAccountInSupabase(userId: string): Promise<void> {
+  const localAcc = readLocalAccountsStore().find((acc) => acc.id === userId);
+  if (localAcc) {
+    await upsertAccountRowInSupabase(localAcc);
+  }
+}
+
+async function syncProfileToSupabase(
+  account: Pick<StoredAccount, 'id' | 'name' | 'email'>,
+  settings?: Record<string, unknown>
+): Promise<void> {
+  const sb = getSupabaseConfig();
+  if (!sb) return;
+  try {
+    await ensureAccountInSupabase(account.id);
+    const appearance = typeof settings?.appearance === 'string' ? settings.appearance : 'dark';
+    const shineColor = typeof settings?.shineColor === 'string' ? settings.shineColor : 'royal-gold';
+    const defaultLanguage = typeof settings?.defaultLanguage === 'string' ? settings.defaultLanguage : 'English';
+    const result = await upsertSupabaseRowResilient(sb, 'errorex_profiles', 'user_id', {
+      user_id: account.id,
+      name: account.name,
+      email: account.email,
+      appearance,
+      shine_color: shineColor,
+      default_language: defaultLanguage,
+      updated_at: new Date().toISOString(),
+    });
+    if (!result.ok && !result.missingTable) {
+      console.warn('[Supabase] errorex_profiles upsert failed:', result.status, result.detail.slice(0, 180));
+    }
+  } catch (err) {
+    console.warn('[Supabase] errorex_profiles upsert notice:', err);
+  }
+}
+
+let localSupabaseSyncAttempted = false;
+async function syncAllLocalDataToSupabaseOnce(): Promise<void> {
+  if (localSupabaseSyncAttempted) return;
+  const sb = getSupabaseConfig();
+  if (!sb) return;
+  localSupabaseSyncAttempted = true;
+
+  try {
+    const accounts = readLocalAccountsStore();
+    for (const acc of accounts) {
+      await upsertAccountRowInSupabase(acc);
+      const localWs = readLocalWorkspace(acc.id);
+      await syncProfileToSupabase(acc, localWs?.settings);
+      if (localWs) {
+        await upsertSupabaseRowResilient(
+          sb,
+          'errorex_workspaces',
+          'user_id',
+          {
+            user_id: acc.id,
+            settings: localWs.settings,
+            threads: localWs.threads,
+            active_thread_id: localWs.activeThreadId,
+            history: localWs.history,
+            favorites: localWs.favorites,
+            drafts: localWs.drafts,
+            notifications: localWs.notifications,
+            updated_at: localWs.updatedAt,
+          },
+          10_000
+        );
+      }
+      const localBkps = readLocalBackups(acc.id);
+      for (const bkp of localBkps) {
+        await upsertSupabaseRowResilient(
+          sb,
+          'errorex_backups',
+          'id',
+          {
+            id: bkp.id,
+            user_id: bkp.userId,
+            label: bkp.label,
+            payload: bkp.payload,
+            summary: bkp.summary,
+            created_at: bkp.createdAt,
+          },
+          10_000
+        );
+      }
+    }
+  } catch (err) {
+    console.warn('[Supabase] background migration notice:', err);
+  }
+}
+
+function readLocalWorkspace(userId: string): WorkspacePayload | null {
+  const filePath = resolveUserScopedFile(WORKSPACES_DIR, userId);
+  if (!filePath || !fs.existsSync(filePath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return normalizeWorkspacePayload(parsed);
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalWorkspace(userId: string, workspace: WorkspacePayload): void {
+  const filePath = resolveUserScopedFile(WORKSPACES_DIR, userId);
+  if (!filePath) return;
+  fs.mkdirSync(WORKSPACES_DIR, { recursive: true });
+  const tmpFile = `${filePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(workspace, null, 2), { mode: 0o600 });
+  fs.renameSync(tmpFile, filePath);
+}
+
+async function getUserWorkspace(userId: string): Promise<WorkspacePayload | null> {
+  const sb = getSupabaseConfig();
+  if (sb && !isSupabaseTableMissing('errorex_workspaces')) {
+    try {
+      const res = await fetch(
+        `${sb.url}/rest/v1/errorex_workspaces?user_id=eq.${encodeURIComponent(userId)}&select=*&limit=1`,
+        {
+          headers: {
+            apikey: sb.key,
+            Authorization: `Bearer ${sb.key}`,
+          },
+          signal: AbortSignal.timeout(8_000),
+        }
+      );
+      if (res.ok) {
+        const rows = (await res.json()) as Array<{
+          settings?: Record<string, unknown>;
+          threads?: unknown[];
+          active_thread_id?: string | null;
+          history?: unknown[];
+          favorites?: unknown[];
+          drafts?: unknown[];
+          notifications?: unknown[];
+          updated_at?: string;
+        }>;
+        if (rows[0]) {
+          return normalizeWorkspacePayload({
+            settings: rows[0].settings,
+            threads: rows[0].threads,
+            activeThreadId: rows[0].active_thread_id,
+            history: rows[0].history,
+            favorites: rows[0].favorites,
+            drafts: rows[0].drafts,
+            notifications: rows[0].notifications,
+            updatedAt: rows[0].updated_at,
+          });
+        }
+      } else if (res.status === 404) {
+        const detail = await res.text().catch(() => '');
+        markSupabaseTableMissingIfPgrst205('errorex_workspaces', res.status, detail);
+      }
+    } catch (err) {
+      console.warn('[Supabase] workspace read fallback:', err);
+    }
+  }
+  return readLocalWorkspace(userId);
+}
+
+async function saveUserWorkspace(userId: string, payload: WorkspacePayload): Promise<WorkspacePayload> {
+  const clean = { ...normalizeWorkspacePayload(payload), updatedAt: new Date().toISOString() };
+  writeLocalWorkspace(userId, clean);
+
+  const sb = getSupabaseConfig();
+  if (sb) {
+    try {
+      await ensureAccountInSupabase(userId);
+      const account = await findAccountById(userId);
+      if (account) {
+        await syncProfileToSupabase(account, clean.settings);
+      }
+      const result = await upsertSupabaseRowResilient(
+        sb,
+        'errorex_workspaces',
+        'user_id',
+        {
+          user_id: userId,
+          settings: clean.settings,
+          threads: clean.threads,
+          active_thread_id: clean.activeThreadId,
+          history: clean.history,
+          favorites: clean.favorites,
+          drafts: clean.drafts,
+          notifications: clean.notifications,
+          updated_at: clean.updatedAt,
+        },
+        10_000
+      );
+      if (!result.ok && !result.missingTable) {
+        console.warn('[Supabase] workspace upsert status:', result.status, result.detail.slice(0, 180));
+      }
+    } catch (err) {
+      console.warn('[Supabase] workspace upsert fallback:', err);
+    }
+  }
+
+  return clean;
+}
+
+function readLocalBackups(userId: string): StoredBackupRecord[] {
+  const filePath = resolveUserScopedFile(BACKUPS_DIR, userId);
+  if (!filePath || !fs.existsSync(filePath)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return Array.isArray(parsed) ? (parsed as StoredBackupRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalBackups(userId: string, records: StoredBackupRecord[]): void {
+  const filePath = resolveUserScopedFile(BACKUPS_DIR, userId);
+  if (!filePath) return;
+  fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+  const tmpFile = `${filePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(records.slice(0, 25), null, 2), { mode: 0o600 });
+  fs.renameSync(tmpFile, filePath);
+}
+
+async function listUserBackups(
+  userId: string
+): Promise<Array<{ id: string; label: string; summary: BackupSummary; createdAt: string }>> {
+  const sb = getSupabaseConfig();
+  if (sb && !isSupabaseTableMissing('errorex_backups')) {
+    try {
+      const res = await fetch(
+        `${sb.url}/rest/v1/errorex_backups?user_id=eq.${encodeURIComponent(userId)}&select=*&order=created_at.desc&limit=25`,
+        {
+          headers: {
+            apikey: sb.key,
+            Authorization: `Bearer ${sb.key}`,
+          },
+          signal: AbortSignal.timeout(8_000),
+        }
+      );
+      if (res.ok) {
+        const rows = (await res.json()) as Array<{
+          id: string;
+          label: string;
+          summary?: BackupSummary;
+          created_at: string;
+        }>;
+        return rows.map((r) => ({
+          id: r.id,
+          label: r.label,
+          summary: {
+            threadsCount: Number(r.summary?.threadsCount || 0),
+            historyCount: Number(r.summary?.historyCount || 0),
+            favoritesCount: Number(r.summary?.favoritesCount || 0),
+            draftsCount: Number(r.summary?.draftsCount || 0),
+          },
+          createdAt: r.created_at,
+        }));
+      } else if (res.status === 404) {
+        const detail = await res.text().catch(() => '');
+        markSupabaseTableMissingIfPgrst205('errorex_backups', res.status, detail);
+      }
+    } catch (err) {
+      console.warn('[Supabase] list backups fallback:', err);
+    }
+  }
+  return readLocalBackups(userId).map((b) => ({
+    id: b.id,
+    label: b.label,
+    summary: b.summary,
+    createdAt: b.createdAt,
+  }));
+}
+
+async function createUserBackup(
+  userId: string,
+  label: string,
+  workspace: WorkspacePayload
+): Promise<{ id: string; label: string; summary: BackupSummary; createdAt: string }> {
+  const cleanWorkspace = await saveUserWorkspace(userId, workspace);
+  const summary = summarizeWorkspace(cleanWorkspace);
+  const record: StoredBackupRecord = {
+    id: `bkp-${crypto.randomUUID()}`,
+    userId,
+    label: sanitizeText(label, 90) || `Backup ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`,
+    payload: cleanWorkspace,
+    summary,
+    createdAt: new Date().toISOString(),
+  };
+
+  const localExisting = readLocalBackups(userId);
+  writeLocalBackups(userId, [record, ...localExisting].slice(0, 25));
+
+  const sb = getSupabaseConfig();
+  if (sb) {
+    try {
+      await ensureAccountInSupabase(userId);
+      const result = await upsertSupabaseRowResilient(
+        sb,
+        'errorex_backups',
+        'id',
+        {
+          id: record.id,
+          user_id: record.userId,
+          label: record.label,
+          payload: record.payload,
+          summary: record.summary,
+          created_at: record.createdAt,
+        },
+        10_000
+      );
+      if (!result.ok && !result.missingTable) {
+        console.warn('[Supabase] backup insert status:', result.status, result.detail.slice(0, 180));
+      }
+    } catch (err) {
+      console.warn('[Supabase] backup insert fallback:', err);
+    }
+  }
+
+  return {
+    id: record.id,
+    label: record.label,
+    summary: record.summary,
+    createdAt: record.createdAt,
+  };
+}
+
+async function getUserBackupPayload(userId: string, backupId: string): Promise<WorkspacePayload | null> {
+  const safeBackupId = backupId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeBackupId) return null;
+
+  const sb = getSupabaseConfig();
+  if (sb && !isSupabaseTableMissing('errorex_backups')) {
+    try {
+      const res = await fetch(
+        `${sb.url}/rest/v1/errorex_backups?id=eq.${encodeURIComponent(safeBackupId)}&user_id=eq.${encodeURIComponent(userId)}&select=payload&limit=1`,
+        {
+          headers: {
+            apikey: sb.key,
+            Authorization: `Bearer ${sb.key}`,
+          },
+          signal: AbortSignal.timeout(8_000),
+        }
+      );
+      if (res.ok) {
+        const rows = (await res.json()) as Array<{ payload?: unknown }>;
+        if (rows[0]?.payload) {
+          return normalizeWorkspacePayload(rows[0].payload);
+        }
+      } else if (res.status === 404) {
+        const detail = await res.text().catch(() => '');
+        markSupabaseTableMissingIfPgrst205('errorex_backups', res.status, detail);
+      }
+    } catch (err) {
+      console.warn('[Supabase] backup fetch fallback:', err);
+    }
+  }
+
+  const found = readLocalBackups(userId).find((b) => b.id === safeBackupId);
+  return found ? normalizeWorkspacePayload(found.payload) : null;
+}
+
+async function deleteUserBackup(userId: string, backupId: string): Promise<void> {
+  const safeBackupId = backupId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!safeBackupId) return;
+
+  const localExisting = readLocalBackups(userId);
+  writeLocalBackups(
+    userId,
+    localExisting.filter((b) => b.id !== safeBackupId)
+  );
+
+  const sb = getSupabaseConfig();
+  if (sb && !isSupabaseTableMissing('errorex_backups')) {
+    try {
+      await fetch(
+        `${sb.url}/rest/v1/errorex_backups?id=eq.${encodeURIComponent(safeBackupId)}&user_id=eq.${encodeURIComponent(userId)}`,
+        {
+          method: 'DELETE',
+          headers: {
+            apikey: sb.key,
+            Authorization: `Bearer ${sb.key}`,
+          },
+          signal: AbortSignal.timeout(8_000),
+        }
+      );
+    } catch (err) {
+      console.warn('[Supabase] backup delete fallback:', err);
+    }
+  }
+}
+
+async function deleteUserAccountPermanently(userId: string): Promise<void> {
+  const accounts = readLocalAccountsStore();
+  const remaining = accounts.filter((acc) => acc.id !== userId);
+  if (remaining.length !== accounts.length) {
+    if (remaining.length === 0 && fs.existsSync(ACCOUNTS_FILE)) {
+      fs.rmSync(ACCOUNTS_FILE, { force: true });
+    } else {
+      writeLocalAccountsStore(remaining);
+    }
+  }
+
+  const wsFile = resolveUserScopedFile(WORKSPACES_DIR, userId);
+  if (wsFile && fs.existsSync(wsFile)) {
+    fs.rmSync(wsFile, { force: true });
+  }
+  const bkpFile = resolveUserScopedFile(BACKUPS_DIR, userId);
+  if (bkpFile && fs.existsSync(bkpFile)) {
+    fs.rmSync(bkpFile, { force: true });
+  }
+
+  const sb = getSupabaseConfig();
+  if (sb) {
+    const headers = {
+      apikey: sb.key,
+      Authorization: `Bearer ${sb.key}`,
+    };
+    const encodedId = encodeURIComponent(userId);
+    try {
+      await fetch(`${sb.url}/rest/v1/errorex_backups?user_id=eq.${encodedId}`, {
+        method: 'DELETE',
+        headers,
+        signal: AbortSignal.timeout(8_000),
+      });
+      await fetch(`${sb.url}/rest/v1/errorex_workspaces?user_id=eq.${encodedId}`, {
+        method: 'DELETE',
+        headers,
+        signal: AbortSignal.timeout(8_000),
+      });
+      await fetch(`${sb.url}/rest/v1/errorex_profiles?user_id=eq.${encodedId}`, {
+        method: 'DELETE',
+        headers,
+        signal: AbortSignal.timeout(8_000),
+      });
+      await fetch(`${sb.url}/rest/v1/errorex_accounts?id=eq.${encodedId}`, {
+        method: 'DELETE',
+        headers,
+        signal: AbortSignal.timeout(8_000),
+      });
+    } catch (err) {
+      console.warn('[Supabase] permanent account deletion notice:', err);
+    }
+  }
 }
 
 function hashPassword(password: string): string {
@@ -2165,8 +2773,8 @@ function requireAuth(req: Request, res: Response, next: NextFunction): void {
     });
 }
 
-function isValidEmail(email: string): boolean {
-  return email.length <= 160 && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
+function isValidGmail(email: string): boolean {
+  return email.length <= 160 && /^[a-z0-9._%+-]+@gmail\.com$/i.test(email);
 }
 
 async function startServer(): Promise<void> {
@@ -2179,11 +2787,17 @@ async function startServer(): Promise<void> {
   });
 
   app.get('/api/auth/me', async (req: Request, res: Response) => {
+    void syncAllLocalDataToSupabaseOnce();
     const user = await getAuthenticatedUser(req);
     if (!user) {
+      const cookies = parseCookies(req.headers.cookie);
+      if (cookies[AUTH_COOKIE_NAME]) {
+        clearSessionCookie(req, res);
+      }
       res.json({ authenticated: false, user: null });
       return;
     }
+    void syncProfileToSupabase(user);
     res.json({ authenticated: true, user });
   });
 
@@ -2200,8 +2814,8 @@ async function startServer(): Promise<void> {
       res.status(400).json({ error: 'Please enter your full name (at least 2 characters).' });
       return;
     }
-    if (!isValidEmail(email)) {
-      res.status(400).json({ error: 'Please enter a valid email address.' });
+    if (!isValidGmail(email)) {
+      res.status(400).json({ error: 'Please enter a valid Gmail address (e.g. yourname@gmail.com).' });
       return;
     }
     if (password.length < 6 || password.length > 128) {
@@ -2211,7 +2825,7 @@ async function startServer(): Promise<void> {
 
     const existing = await findAccountByEmail(email);
     if (existing) {
-      res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
+      res.status(409).json({ error: 'A Gmail account with this address already exists. Please sign in.' });
       return;
     }
 
@@ -2225,9 +2839,26 @@ async function startServer(): Promise<void> {
 
     const result = await createStoredAccount(newAccount);
     if (result === 'conflict') {
-      res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
+      res.status(409).json({ error: 'A Gmail account with this address already exists. Please sign in.' });
       return;
     }
+
+    await syncProfileToSupabase(newAccount);
+    const sb = getSupabaseConfig();
+    if (sb) {
+      void upsertSupabaseRowResilient(sb, 'errorex_workspaces', 'user_id', {
+        user_id: newAccount.id,
+        settings: {},
+        threads: [],
+        active_thread_id: null,
+        history: [],
+        favorites: [],
+        drafts: [],
+        notifications: [],
+        updated_at: newAccount.createdAt,
+      });
+    }
+    void syncAllLocalDataToSupabaseOnce();
 
     const token = createSessionToken(newAccount.id);
     setSessionCookie(req, res, token);
@@ -2249,22 +2880,25 @@ async function startServer(): Promise<void> {
     const email = sanitizeText(req.body?.email, 160).toLowerCase();
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
-    if (!isValidEmail(email) || !password) {
-      res.status(400).json({ error: 'Please enter a valid email and password.' });
+    if (!isValidGmail(email) || !password) {
+      res.status(400).json({ error: 'Please enter a valid Gmail address (yourname@gmail.com) and password.' });
       return;
     }
 
     const existing = await findAccountByEmail(email);
     if (!existing) {
       crypto.scryptSync(password, DUMMY_PASSWORD_SALT, 64);
-      res.status(401).json({ error: 'Invalid email or password.' });
+      res.status(401).json({ error: 'Invalid Gmail address or password.' });
       return;
     }
 
     if (!verifyPassword(password, existing.passwordHash)) {
-      res.status(401).json({ error: 'Invalid email or password.' });
+      res.status(401).json({ error: 'Invalid Gmail address or password.' });
       return;
     }
+
+    await syncProfileToSupabase(existing);
+    void syncAllLocalDataToSupabaseOnce();
 
     const token = createSessionToken(existing.id);
     setSessionCookie(req, res, token);
@@ -2287,8 +2921,122 @@ async function startServer(): Promise<void> {
     res.json({ ok: true });
   });
 
+  app.delete('/api/auth/account', requireAuth, rateLimiter, async (req: Request, res: Response) => {
+    try {
+      const authUser = (req as Request & { authUser?: PublicAccount }).authUser;
+      if (!authUser) {
+        res.status(401).json({ error: 'Please sign in first.' });
+        return;
+      }
+      await deleteUserAccountPermanently(authUser.id);
+      clearSessionCookie(req, res);
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Could not remove account right now.' });
+    }
+  });
+
+  app.use('/api/workspace', requireAuth);
+  app.use('/api/backups', requireAuth);
   app.use('/api/media', requireAuth);
   app.use('/api/ai', requireAuth);
+
+  app.get('/api/workspace', async (req: Request, res: Response) => {
+    try {
+      const authUser = (req as Request & { authUser?: PublicAccount }).authUser;
+      if (!authUser) {
+        res.status(401).json({ error: 'Please sign in first.' });
+        return;
+      }
+      const workspace = await getUserWorkspace(authUser.id);
+      res.json({ workspace });
+    } catch {
+      res.status(500).json({ error: 'Could not load workspace right now.' });
+    }
+  });
+
+  app.put('/api/workspace', async (req: Request, res: Response) => {
+    try {
+      const authUser = (req as Request & { authUser?: PublicAccount }).authUser;
+      if (!authUser) {
+        res.status(401).json({ error: 'Please sign in first.' });
+        return;
+      }
+      const saved = await saveUserWorkspace(authUser.id, req.body);
+      res.json({ workspace: saved });
+    } catch {
+      res.status(500).json({ error: 'Could not save workspace right now.' });
+    }
+  });
+
+  app.get('/api/backups', async (req: Request, res: Response) => {
+    try {
+      const authUser = (req as Request & { authUser?: PublicAccount }).authUser;
+      if (!authUser) {
+        res.status(401).json({ error: 'Please sign in first.' });
+        return;
+      }
+      const backups = await listUserBackups(authUser.id);
+      res.json({ backups });
+    } catch {
+      res.status(500).json({ error: 'Could not load backups right now.' });
+    }
+  });
+
+  app.post('/api/backups', rateLimiter, async (req: Request, res: Response) => {
+    try {
+      const authUser = (req as Request & { authUser?: PublicAccount }).authUser;
+      if (!authUser) {
+        res.status(401).json({ error: 'Please sign in first.' });
+        return;
+      }
+      const label = sanitizeText(req.body?.label, 90);
+      const rawWorkspace = req.body?.workspace;
+      const baseWorkspace =
+        rawWorkspace && typeof rawWorkspace === 'object'
+          ? normalizeWorkspacePayload(rawWorkspace)
+          : (await getUserWorkspace(authUser.id)) || normalizeWorkspacePayload({});
+      const backup = await createUserBackup(authUser.id, label, baseWorkspace);
+      res.status(201).json({ backup });
+    } catch {
+      res.status(500).json({ error: 'Could not create backup right now.' });
+    }
+  });
+
+  app.post('/api/backups/:id/restore', rateLimiter, async (req: Request, res: Response) => {
+    try {
+      const authUser = (req as Request & { authUser?: PublicAccount }).authUser;
+      if (!authUser) {
+        res.status(401).json({ error: 'Please sign in first.' });
+        return;
+      }
+      const backupId = sanitizeText(req.params?.id, 100);
+      const payload = await getUserBackupPayload(authUser.id, backupId);
+      if (!payload) {
+        res.status(404).json({ error: 'Backup snapshot not found.' });
+        return;
+      }
+      const restored = await saveUserWorkspace(authUser.id, payload);
+      res.json({ workspace: restored });
+    } catch {
+      res.status(500).json({ error: 'Could not restore backup right now.' });
+    }
+  });
+
+  app.delete('/api/backups/:id', async (req: Request, res: Response) => {
+    try {
+      const authUser = (req as Request & { authUser?: PublicAccount }).authUser;
+      if (!authUser) {
+        res.status(401).json({ error: 'Please sign in first.' });
+        return;
+      }
+      const backupId = sanitizeText(req.params?.id, 100);
+      await deleteUserBackup(authUser.id, backupId);
+      res.json({ ok: true });
+    } catch {
+      res.status(500).json({ error: 'Could not delete backup right now.' });
+    }
+  });
 
   app.post('/api/media/find-song', rateLimiter, async (req: Request, res: Response) => {
     try {
@@ -2769,14 +3517,13 @@ async function startServer(): Promise<void> {
           fastVoiceMode: true,
         });
       } catch (streamErr) {
-        if (isAuthError(streamErr)) throw streamErr;
+        if (isAuthError(streamErr) || isQuotaOrRateError(streamErr)) throw streamErr;
         const unaryRes = await generateWithSmartFallback(ai, {
           contents,
           systemInstruction: voiceSystemInstruction,
           primaryTimeoutMs: 18_000,
           fallbackTimeoutMs: 18_000,
           retryBudgetMs: 20_000,
-          hedgedFastMode: true,
         });
         const unaryText = unaryRes.text || '';
         streamPair = {

@@ -1,7 +1,7 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { getShineColor } from '../constants/themes';
-import { aiService } from '../services/aiService';
-import { DEFAULT_PROFILE, storageService } from '../services/storageService';
+import { aiService, type CloudBackupSummary, type WorkspaceSyncPayload } from '../services/aiService';
+import { DEFAULT_PROFILE, DEFAULT_SETTINGS, storageService } from '../services/storageService';
 import type {
   ChatMessage,
   ChatThread,
@@ -47,6 +47,7 @@ interface ErrorexContextValue {
   profile: UserProfile;
   loginUser: (profile: UserProfile) => void;
   logoutUser: () => void;
+  deleteAccountPermanently: () => Promise<void>;
 
   threads: ChatThread[];
   activeThreadId: string | null;
@@ -97,6 +98,14 @@ interface ErrorexContextValue {
   playBackgroundTrack: (track: BackgroundTrackInfo) => void;
   setBgTrackPlaying: (playing: boolean) => void;
   clearBackgroundTrack: () => void;
+
+  backups: CloudBackupSummary[];
+  backupsBusy: boolean;
+  refreshBackups: () => Promise<void>;
+  createCloudBackup: (label?: string) => Promise<void>;
+  restoreCloudBackup: (id: string) => Promise<void>;
+  deleteCloudBackup: (id: string) => Promise<void>;
+  exportBackupJson: () => void;
 }
 
 const ErrorexContext = createContext<ErrorexContextValue | null>(null);
@@ -121,6 +130,10 @@ export const ErrorexProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [isVoiceModeOpen, setVoiceModeOpen] = useState(false);
   const [bgTrack, setBgTrack] = useState<BackgroundTrackInfo | null>(null);
   const [bgTrackPlaying, setBgTrackPlaying] = useState(false);
+  const [backups, setBackups] = useState<CloudBackupSummary[]>([]);
+  const [backupsBusy, setBackupsBusy] = useState(false);
+  const syncedUserIdRef = useRef<string | null>(null);
+  const skipNextAutoSyncRef = useRef(false);
   const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(prefers-color-scheme: dark)').matches : true
   );
@@ -260,12 +273,48 @@ export const ErrorexProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const logoutUser = useCallback(() => {
     void aiService.logout().catch(() => {});
+    syncedUserIdRef.current = null;
+    skipNextAutoSyncRef.current = true;
     setVoiceModeOpen(false);
     setBgTrackPlaying(false);
     setBgTrack(null);
     setAuthModalOpen(false);
+    setBackups([]);
+    setThreads([]);
+    setActiveThreadIdState(null);
+    setHistory([]);
+    setFavorites([]);
+    setDrafts([]);
+    storageService.saveThreads([]);
+    storageService.saveActiveThreadId(null);
+    storageService.saveHistory([]);
+    storageService.saveFavorites([]);
+    storageService.saveDrafts([]);
     setProfile(DEFAULT_PROFILE);
     showToast('Signed out');
+  }, [showToast]);
+
+  const deleteAccountPermanently = useCallback(async () => {
+    await aiService.deleteAccount();
+    syncedUserIdRef.current = null;
+    skipNextAutoSyncRef.current = true;
+    setVoiceModeOpen(false);
+    setBgTrackPlaying(false);
+    setBgTrack(null);
+    setAuthModalOpen(false);
+    setBackups([]);
+    setThreads([]);
+    setActiveThreadIdState(null);
+    setHistory([]);
+    setFavorites([]);
+    setDrafts([]);
+    storageService.saveThreads([]);
+    storageService.saveActiveThreadId(null);
+    storageService.saveHistory([]);
+    storageService.saveFavorites([]);
+    storageService.saveDrafts([]);
+    setProfile(DEFAULT_PROFILE);
+    showToast('Account removed permanently ✓');
   }, [showToast]);
 
   const setActiveThreadId = useCallback((id: string | null) => {
@@ -447,6 +496,218 @@ export const ErrorexProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const isAuthenticated = !profile.isGuest && Boolean(profile.email);
 
+  const buildWorkspacePayload = useCallback(
+    (): WorkspaceSyncPayload => ({
+      settings,
+      threads,
+      activeThreadId,
+      history,
+      favorites,
+      drafts,
+      notifications,
+      updatedAt: new Date().toISOString(),
+    }),
+    [settings, threads, activeThreadId, history, favorites, drafts, notifications]
+  );
+
+  const applyWorkspaceSnapshot = useCallback((ws: WorkspaceSyncPayload) => {
+    skipNextAutoSyncRef.current = true;
+    if (ws.settings && typeof ws.settings === 'object') {
+      const mergedSettings: UserSettings = { ...DEFAULT_SETTINGS, ...ws.settings };
+      setSettings(mergedSettings);
+      storageService.saveSettings(mergedSettings);
+    }
+    if (Array.isArray(ws.threads)) {
+      setThreads(ws.threads);
+      storageService.saveThreads(ws.threads);
+    }
+    if (ws.activeThreadId !== undefined) {
+      setActiveThreadIdState(ws.activeThreadId);
+      storageService.saveActiveThreadId(ws.activeThreadId);
+    }
+    if (Array.isArray(ws.history)) {
+      setHistory(ws.history);
+      storageService.saveHistory(ws.history);
+    }
+    if (Array.isArray(ws.favorites)) {
+      setFavorites(ws.favorites);
+      storageService.saveFavorites(ws.favorites);
+    }
+    if (Array.isArray(ws.drafts)) {
+      setDrafts(ws.drafts);
+      storageService.saveDrafts(ws.drafts);
+    }
+    if (Array.isArray(ws.notifications) && ws.notifications.length > 0) {
+      setNotifications(ws.notifications);
+      storageService.saveNotifications(ws.notifications);
+    }
+  }, []);
+
+  const refreshBackups = useCallback(async () => {
+    if (!isAuthenticated) {
+      setBackups([]);
+      return;
+    }
+    try {
+      const list = await aiService.listBackups();
+      setBackups(list);
+    } catch {
+      // Ignore silent list failures
+    }
+  }, [isAuthenticated]);
+
+  // Hydrate full workspace from Supabase/server when authenticated
+  useEffect(() => {
+    if (!isAuthenticated || !profile.id) {
+      syncedUserIdRef.current = null;
+      return;
+    }
+    if (syncedUserIdRef.current === profile.id) return;
+
+    let cancelled = false;
+    const currentUserId = profile.id;
+
+    Promise.all([aiService.getWorkspace(), aiService.listBackups()])
+      .then(([remote, remoteBackups]) => {
+        if (cancelled) return;
+        setBackups(remoteBackups);
+        if (remote) {
+          const remoteHasItems =
+            (remote.threads?.length || 0) > 0 ||
+            (remote.history?.length || 0) > 0 ||
+            (remote.favorites?.length || 0) > 0 ||
+            (remote.drafts?.length || 0) > 0;
+          const localHasItems =
+            threads.length > 0 || history.length > 0 || favorites.length > 0 || drafts.length > 0;
+
+          if (remoteHasItems || !localHasItems) {
+            applyWorkspaceSnapshot(remote);
+          } else {
+            // Local workspace has items while remote is empty: push local up to Supabase
+            void aiService.saveWorkspace(buildWorkspacePayload()).catch(() => {});
+          }
+        } else {
+          // First login for this user on Supabase: seed workspace immediately
+          void aiService.saveWorkspace(buildWorkspacePayload()).catch(() => {});
+        }
+        syncedUserIdRef.current = currentUserId;
+      })
+      .catch(() => {
+        if (!cancelled) {
+          syncedUserIdRef.current = currentUserId;
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isAuthenticated,
+    profile.id,
+    threads.length,
+    history.length,
+    favorites.length,
+    drafts.length,
+    applyWorkspaceSnapshot,
+    buildWorkspacePayload,
+  ]);
+
+  // Auto-sync workspace mutations to Supabase/server (debounced)
+  useEffect(() => {
+    if (!isAuthenticated || syncedUserIdRef.current !== profile.id) return;
+    if (skipNextAutoSyncRef.current) {
+      skipNextAutoSyncRef.current = false;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void aiService.saveWorkspace(buildWorkspacePayload()).catch(() => {});
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [
+    isAuthenticated,
+    profile.id,
+    settings,
+    threads,
+    activeThreadId,
+    history,
+    favorites,
+    drafts,
+    notifications,
+    buildWorkspacePayload,
+  ]);
+
+  const createCloudBackup = useCallback(
+    async (label?: string) => {
+      if (!isAuthenticated) return;
+      setBackupsBusy(true);
+      try {
+        const created = await aiService.createBackup(label?.trim() || '', buildWorkspacePayload());
+        setBackups((prev) => [created, ...prev.filter((b) => b.id !== created.id)]);
+        showToast('Cloud backup saved ✓');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not save backup.');
+      } finally {
+        setBackupsBusy(false);
+      }
+    },
+    [isAuthenticated, buildWorkspacePayload, showToast]
+  );
+
+  const restoreCloudBackup = useCallback(
+    async (id: string) => {
+      if (!isAuthenticated) return;
+      setBackupsBusy(true);
+      try {
+        const restored = await aiService.restoreBackup(id);
+        if (restored) {
+          applyWorkspaceSnapshot(restored);
+          showToast('Backup restored ✓');
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not restore backup.');
+      } finally {
+        setBackupsBusy(false);
+      }
+    },
+    [isAuthenticated, applyWorkspaceSnapshot, showToast]
+  );
+
+  const deleteCloudBackup = useCallback(
+    async (id: string) => {
+      if (!isAuthenticated) return;
+      setBackupsBusy(true);
+      try {
+        await aiService.deleteBackup(id);
+        setBackups((prev) => prev.filter((b) => b.id !== id));
+        showToast('Backup removed ✓');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not delete backup.');
+      } finally {
+        setBackupsBusy(false);
+      }
+    },
+    [isAuthenticated, showToast]
+  );
+
+  const exportBackupJson = useCallback(() => {
+    const bundle = {
+      app: 'ERROREX AI',
+      exportedAt: new Date().toISOString(),
+      account: { id: profile.id, name: profile.name, email: profile.email },
+      workspace: buildWorkspacePayload(),
+    };
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `errorex-ai-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast('Backup file downloaded ✓');
+  }, [profile.id, profile.name, profile.email, buildWorkspacePayload, showToast]);
+
   const value: ErrorexContextValue = {
     route,
     navigate,
@@ -461,6 +722,7 @@ export const ErrorexProvider: React.FC<{ children: React.ReactNode }> = ({ child
     profile,
     loginUser,
     logoutUser,
+    deleteAccountPermanently,
     threads,
     activeThreadId,
     activeThread,
@@ -502,6 +764,13 @@ export const ErrorexProvider: React.FC<{ children: React.ReactNode }> = ({ child
     playBackgroundTrack,
     setBgTrackPlaying,
     clearBackgroundTrack,
+    backups,
+    backupsBusy,
+    refreshBackups,
+    createCloudBackup,
+    restoreCloudBackup,
+    deleteCloudBackup,
+    exportBackupJson,
   };
 
   return <ErrorexContext.Provider value={value}>{children}</ErrorexContext.Provider>;

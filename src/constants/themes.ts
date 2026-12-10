@@ -375,7 +375,7 @@ export const SEARCHABLE_TOOLS: SearchableTool[] = [
     route: 'settings',
     label: 'Settings',
     section: 'Settings',
-    description: 'Theme shine colors, appearance, Help & Support, and About',
-    keywords: ['settings', 'theme', 'dark', 'light', 'color', 'shine', 'help', 'about'],
+    description: 'Account, cloud backup, theme shine colors, appearance, and About',
+    keywords: ['settings', 'theme', 'dark', 'light', 'color', 'shine', 'backup', 'account', 'about'],
   },
 ];

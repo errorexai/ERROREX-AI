@@ -26,8 +26,8 @@ export const AuthGate: React.FC = () => {
       setError('Please enter your full name (at least 2 characters).');
       return;
     }
-    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmedEmail)) {
-      setError('Please enter a valid email address.');
+    if (!trimmedEmail || !/^[a-z0-9._%+-]+@gmail\.com$/i.test(trimmedEmail)) {
+      setError('Please enter a valid Gmail address (e.g. yourname@gmail.com).');
       return;
     }
     if (password.length < 6) {
@@ -49,7 +49,7 @@ export const AuthGate: React.FC = () => {
         isGuest: false,
         provider: 'email',
       });
-      showToast(mode === 'signup' ? 'Account created. Welcome to ERROREX AI ✓' : 'Signed in ✓');
+      showToast(mode === 'signup' ? 'Gmail account created. Welcome to ERROREX AI ✓' : 'Signed in ✓');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to complete request. Please try again.');
     } finally {
@@ -82,15 +82,15 @@ export const AuthGate: React.FC = () => {
               ERROREX AI
             </p>
             <h1 className="font-editorial text-2xl sm:text-3xl font-semibold" style={{ color: 'var(--text-primary)' }}>
-              {mode === 'signup' ? 'Create Your Account' : 'Sign In'}
+              {mode === 'signup' ? 'Create Gmail Account' : 'Sign In'}
             </h1>
           </div>
         </div>
 
         <p className="mt-2.5 text-xs sm:text-sm" style={{ color: 'var(--text-secondary)' }}>
           {mode === 'signup'
-            ? 'Create a free account to access AI Chat, AI Voice, and all creative studios.'
-            : 'Sign in with your email and password to continue.'}
+            ? 'Create your free @gmail.com account to access AI Chat, AI Voice, and all creative studios.'
+            : 'Sign in with your @gmail.com address and password to continue.'}
         </p>
 
         <div
@@ -112,7 +112,7 @@ export const AuthGate: React.FC = () => {
               color: mode === 'signup' ? 'var(--text-primary)' : 'var(--text-muted)',
             }}
           >
-            Create Account
+            Create Gmail Account
           </button>
           <button
             type="button"
@@ -155,7 +155,7 @@ export const AuthGate: React.FC = () => {
 
           <div>
             <label htmlFor="auth-email" className="mb-1 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-              Email Address
+              Gmail Address
             </label>
             <input
               id="auth-email"
@@ -163,7 +163,7 @@ export const AuthGate: React.FC = () => {
               autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@example.com"
+              placeholder="yourname@gmail.com"
               className="w-full rounded-xl border px-3.5 py-2.5 text-sm outline-none accent-ring-focus"
               style={{
                 backgroundColor: 'var(--bg-input)',
@@ -219,10 +219,10 @@ export const AuthGate: React.FC = () => {
             <span>
               {submitting
                 ? mode === 'signup'
-                  ? 'Creating Account...'
+                  ? 'Creating Gmail Account...'
                   : 'Signing In...'
                 : mode === 'signup'
-                ? 'Create Account'
+                ? 'Create Gmail Account'
                 : 'Sign In'}
             </span>
           </button>
@@ -234,7 +234,7 @@ export const AuthGate: React.FC = () => {
         >
           <span className="inline-flex items-center gap-1.5">
             <Mail className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-            <span>Email account only</span>
+            <span>Gmail account only (@gmail.com)</span>
           </span>
           <button
             type="button"
@@ -245,7 +245,7 @@ export const AuthGate: React.FC = () => {
             className="font-semibold hover:underline"
             style={{ color: 'var(--accent)' }}
           >
-            {mode === 'signup' ? 'Already have an account?' : 'Create new account'}
+            {mode === 'signup' ? 'Already have an account?' : 'Create Gmail account'}
           </button>
         </div>
       </div>

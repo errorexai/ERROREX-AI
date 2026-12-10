@@ -135,8 +135,6 @@ const WorkspaceRouter: React.FC = () => {
         return <DraftsPage />;
       case 'settings':
         return <SettingsPage initialTab="preferences" />;
-      case 'help':
-        return <SettingsPage initialTab="help" />;
       case 'about':
         return <SettingsPage initialTab="about" />;
       default:

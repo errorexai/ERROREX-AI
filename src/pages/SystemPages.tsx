@@ -1,52 +1,29 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
-  HelpCircle,
+  CloudUpload,
+  Download,
   Info,
   LogOut,
   Monitor,
   Moon,
   Palette,
-  Send,
+  RotateCcw,
   SlidersHorizontal,
   Sparkles,
   Sun,
   Trash2,
   User,
+  UserX,
 } from 'lucide-react';
 import { ErrorexLogoMark } from '../components/ErrorexLogo';
 import { SHINE_COLORS, STUDIO_LANGUAGES } from '../constants/themes';
 import { useErrorex } from '../context/ErrorexContext';
 import type { LanguageOption, LengthOption, ThemeAppearance, ToneOption } from '../types/errorex';
+import { formatRelativeDate } from '../utils/rtl';
 
-export type SettingsTab = 'preferences' | 'help' | 'about';
-
-const HELP_SECTIONS = [
-  {
-    title: '01. Friendly Home Chat',
-    body: 'Home Chat is your everyday companion for natural questions, fast answers, fun banter, and friendly conversation in English, Roman Urdu, Urdu, Hindi, or Punjabi.',
-  },
-  {
-    title: '02. Dedicated Creative Studios',
-    body: 'Open AI Writer, Social Media, Poetry, Ghazal, Songs, Naat, Stories, Novels, Scripts, Content Ideas, Hashtags, Rewriter, Image Prompt, or Video Prompt from the sidebar—each studio has tailored controls and fast generation.',
-  },
-  {
-    title: '03. Saving Content',
-    body: 'Click Save on any output to store it permanently in Favorites, or click Draft to save unfinished work in Saved Drafts and reopen it inside its studio later.',
-  },
-  {
-    title: '04. History & Search',
-    body: 'Every chat and studio generation is indexed in History. Use Ctrl + K anytime to jump between tools or revisit saved creations.',
-  },
-  {
-    title: '05. 12 Neon Shining Themes',
-    body: 'Switch smoothly between Dark Mode and Light Mode and choose from 12 radiant neon shine colors—including Midnight Black, Crystal White, Rainbow Mix, and Neon Red.',
-  },
-  {
-    title: '06. 100% Free Studio',
-    body: 'Create your free account with email to access all ERROREX AI studios—zero paywalls, built for effortless creative freedom.',
-  },
-];
+export type SettingsTab = 'preferences' | 'about';
 
 export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTab = 'preferences' }) => {
   const {
@@ -61,33 +38,36 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
     profile,
     setAuthModalOpen,
     logoutUser,
+    deleteAccountPermanently,
     navigate,
     showToast,
+    backups,
+    backupsBusy,
+    createCloudBackup,
+    restoreCloudBackup,
+    deleteCloudBackup,
+    exportBackupJson,
   } = useErrorex();
 
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [confirmClear, setConfirmClear] = useState<'history' | 'favorites' | 'drafts' | null>(null);
-
-  const [supportName, setSupportName] = useState('');
-  const [supportEmail, setSupportEmail] = useState('');
-  const [supportMessage, setSupportMessage] = useState('');
-  const [supportSubmitted, setSupportSubmitted] = useState(false);
+  const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [backupLabel, setBackupLabel] = useState('');
 
   useEffect(() => {
     setActiveTab(initialTab);
   }, [initialTab]);
 
-  const handleSupportSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!supportMessage.trim()) {
-      showToast('Please enter your question or feedback first.');
-      return;
+  const handlePermanentDelete = async () => {
+    setDeletingAccount(true);
+    try {
+      await deleteAccountPermanently();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not remove account right now.');
+    } finally {
+      setDeletingAccount(false);
     }
-    setSupportSubmitted(true);
-    setSupportName('');
-    setSupportEmail('');
-    setSupportMessage('');
-    showToast('Support message received ✓');
   };
 
   return (
@@ -136,7 +116,6 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
         {(
           [
             { id: 'preferences', label: 'Preferences & Shine', icon: SlidersHorizontal },
-            { id: 'help', label: 'Help & Support', icon: HelpCircle },
             { id: 'about', label: 'About', icon: Info },
           ] as Array<{ id: SettingsTab; label: string; icon: React.ComponentType<{ className?: string }> }>
         ).map((tab) => {
@@ -166,46 +145,105 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
         <div className="space-y-5">
           {/* 1. Profile & Account */}
           <section
-            className="rounded-2xl border p-5 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between"
+            className="rounded-2xl border p-5 space-y-4"
             style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}
           >
-            <div className="flex items-center gap-3">
-              <div
-                className="flex h-11 w-11 items-center justify-center rounded-xl border"
-                style={{ backgroundColor: 'var(--accent-soft)', borderColor: 'var(--border-hairline)', color: 'var(--accent)' }}
-              >
-                <User className="h-5 w-5" />
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-3">
+                <div
+                  className="flex h-11 w-11 items-center justify-center rounded-xl border"
+                  style={{ backgroundColor: 'var(--accent-soft)', borderColor: 'var(--border-hairline)', color: 'var(--accent)' }}
+                >
+                  <User className="h-5 w-5" />
+                </div>
+                <div>
+                  <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    {profile.name}
+                  </p>
+                  <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                    {profile.email || 'Account'}
+                  </p>
+                </div>
               </div>
-              <div>
-                <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  {profile.name}
-                </p>
-                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                  {profile.email || 'Account'}
-                </p>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAuthModalOpen(true)}
+                  className="shine-btn rounded-xl px-4 py-2 text-xs font-semibold"
+                >
+                  Manage Account
+                </button>
+                {!profile.isGuest && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteAccount((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold"
+                    style={{
+                      borderColor: 'rgba(220, 38, 38, 0.45)',
+                      backgroundColor: 'rgba(220, 38, 38, 0.1)',
+                      color: '#ef4444',
+                    }}
+                  >
+                    <UserX className="h-3.5 w-3.5" />
+                    <span>Remove Account Permanent</span>
+                  </button>
+                )}
+                {!profile.isGuest && (
+                  <button
+                    type="button"
+                    onClick={logoutUser}
+                    className="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-medium"
+                    style={{ borderColor: 'var(--border-hairline)', color: 'var(--text-secondary)' }}
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    <span>Logout</span>
+                  </button>
+                )}
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setAuthModalOpen(true)}
-                className="shine-btn rounded-xl px-4 py-2 text-xs font-semibold"
+            {confirmDeleteAccount && !profile.isGuest && (
+              <div
+                className="flex flex-col gap-3 rounded-xl border p-4 sm:flex-row sm:items-center sm:justify-between"
+                style={{
+                  borderColor: 'rgba(220, 38, 38, 0.5)',
+                  backgroundColor: 'rgba(220, 38, 38, 0.08)',
+                }}
               >
-                Manage Account
-              </button>
-              {!profile.isGuest && (
-                <button
-                  type="button"
-                  onClick={logoutUser}
-                  className="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-medium"
-                  style={{ borderColor: 'var(--border-hairline)', color: 'var(--text-secondary)' }}
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  <span>Logout</span>
-                </button>
-              )}
-            </div>
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" style={{ color: '#ef4444' }} />
+                  <div>
+                    <p className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      Permanently remove this account?
+                    </p>
+                    <p className="mt-0.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
+                      Your account, profile, chats, history, favorites, drafts, and backups will be permanently erased and cannot be recovered.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={deletingAccount}
+                    onClick={handlePermanentDelete}
+                    className="rounded-xl px-3.5 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                    style={{ backgroundColor: '#dc2626' }}
+                  >
+                    {deletingAccount ? 'Removing...' : 'Yes, Remove Permanently'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingAccount}
+                    onClick={() => setConfirmDeleteAccount(false)}
+                    className="rounded-xl border px-3.5 py-2 text-xs font-medium"
+                    style={{ borderColor: 'var(--border-hairline)', color: 'var(--text-secondary)' }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
           </section>
 
           {/* 2. Theme Mode: Dark / Light / System */}
@@ -421,7 +459,104 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
             </div>
           </section>
 
-          {/* 5. Clear Data */}
+          {/* 5. Backup & Restore */}
+          <section
+            className="rounded-2xl border p-5 space-y-4"
+            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}
+          >
+            <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  Account Backup &amp; Restore
+                </h2>
+                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                  Your chats, history, favorites, drafts, and theme preferences stay synced automatically. Create restore points or export anytime.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={exportBackupJson}
+                className="inline-flex items-center gap-1.5 self-start rounded-xl border px-3.5 py-2 text-xs font-medium shrink-0"
+                style={{ borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
+              >
+                <Download className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+                <span>Download Backup (.json)</span>
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <input
+                type="text"
+                value={backupLabel}
+                onChange={(e) => setBackupLabel(e.target.value)}
+                placeholder="Optional backup label (e.g., Before Publish)..."
+                className="flex-1 rounded-xl border px-3.5 py-2 text-xs outline-none accent-ring-focus"
+                style={{
+                  backgroundColor: 'var(--bg-input)',
+                  borderColor: 'var(--border-hairline)',
+                  color: 'var(--text-primary)',
+                }}
+              />
+              <button
+                type="button"
+                disabled={backupsBusy}
+                onClick={async () => {
+                  await createCloudBackup(backupLabel);
+                  setBackupLabel('');
+                }}
+                className="shine-btn inline-flex items-center justify-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-50 shrink-0"
+              >
+                <CloudUpload className="h-3.5 w-3.5" />
+                <span>{backupsBusy ? 'Backing up...' : 'Save Cloud Backup'}</span>
+              </button>
+            </div>
+
+            {backups.length > 0 && (
+              <div className="space-y-2 pt-1">
+                {backups.map((bkp) => (
+                  <div
+                    key={bkp.id}
+                    className="flex flex-col gap-2 rounded-xl border px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                    style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-hairline)' }}
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                        {bkp.label}
+                      </p>
+                      <p className="font-mono-tabular text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        {formatRelativeDate(bkp.createdAt)} · {bkp.summary.threadsCount} chats · {bkp.summary.historyCount} history · {bkp.summary.favoritesCount} favorites · {bkp.summary.draftsCount} drafts
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={backupsBusy}
+                        onClick={() => restoreCloudBackup(bkp.id)}
+                        className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium disabled:opacity-50"
+                        style={{ borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
+                      >
+                        <RotateCcw className="h-3 w-3" style={{ color: 'var(--accent)' }} />
+                        <span>Restore</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={backupsBusy}
+                        onClick={() => deleteCloudBackup(bkp.id)}
+                        aria-label="Delete backup"
+                        className="inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs disabled:opacity-50"
+                        style={{ borderColor: 'var(--border-hairline)', color: 'var(--text-muted)' }}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* 6. Clear Data */}
           <section
             className="rounded-2xl border p-5 space-y-3.5"
             style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}
@@ -482,111 +617,7 @@ export const SettingsPage: React.FC<{ initialTab?: SettingsTab }> = ({ initialTa
         </div>
       )}
 
-      {/* TAB 2: HELP & SUPPORT */}
-      {activeTab === 'help' && (
-        <div className="space-y-8">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            {HELP_SECTIONS.map((sec) => (
-              <div
-                key={sec.title}
-                className="rounded-2xl border p-5"
-                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}
-              >
-                <div className="mb-2 flex items-center gap-2">
-                  <HelpCircle className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
-                  <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                    {sec.title}
-                  </h2>
-                </div>
-                <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                  {sec.body}
-                </p>
-              </div>
-            ))}
-          </div>
-
-          <section
-            className="rounded-2xl border p-6 space-y-4"
-            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}
-          >
-            <div>
-              <h2 className="font-editorial text-2xl font-semibold" style={{ color: 'var(--text-primary)' }}>
-                Contact Support
-              </h2>
-              <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
-                Have a question or feature request? Send a direct note to the ERROREX studio team.
-              </p>
-            </div>
-
-            {supportSubmitted ? (
-              <div
-                className="rounded-xl border p-4 text-sm flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
-                style={{ backgroundColor: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--text-primary)' }}
-              >
-                <span>Thank you for reaching out. Your note has been logged by ERROREX Support.</span>
-                <button
-                  type="button"
-                  onClick={() => setSupportSubmitted(false)}
-                  className="self-start rounded-lg border px-3 py-1.5 text-xs font-semibold"
-                  style={{ borderColor: 'var(--accent)', color: 'var(--accent)' }}
-                >
-                  Send Another
-                </button>
-              </div>
-            ) : (
-              <form onSubmit={handleSupportSubmit} className="space-y-3">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <input
-                    type="text"
-                    value={supportName}
-                    onChange={(e) => setSupportName(e.target.value)}
-                    placeholder="Your name"
-                    className="rounded-xl border px-3.5 py-2.5 text-sm outline-none"
-                    style={{
-                      backgroundColor: 'var(--bg-input)',
-                      borderColor: 'var(--border-hairline)',
-                      color: 'var(--text-primary)',
-                    }}
-                  />
-                  <input
-                    type="email"
-                    value={supportEmail}
-                    onChange={(e) => setSupportEmail(e.target.value)}
-                    placeholder="Your email"
-                    className="rounded-xl border px-3.5 py-2.5 text-sm outline-none"
-                    style={{
-                      backgroundColor: 'var(--bg-input)',
-                      borderColor: 'var(--border-hairline)',
-                      color: 'var(--text-primary)',
-                    }}
-                  />
-                </div>
-                <textarea
-                  rows={4}
-                  value={supportMessage}
-                  onChange={(e) => setSupportMessage(e.target.value)}
-                  placeholder="How can we help?"
-                  className="w-full rounded-xl border p-3.5 text-sm outline-none"
-                  style={{
-                    backgroundColor: 'var(--bg-input)',
-                    borderColor: 'var(--border-hairline)',
-                    color: 'var(--text-primary)',
-                  }}
-                />
-                <button
-                  type="submit"
-                  className="shine-btn inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-semibold"
-                >
-                  <Send className="h-3.5 w-3.5" />
-                  <span>Send Message</span>
-                </button>
-              </form>
-            )}
-          </section>
-        </div>
-      )}
-
-      {/* TAB 3: ABOUT */}
+      {/* TAB 2: ABOUT */}
       {activeTab === 'about' && (
         <div
           className="rounded-2xl border p-6 sm:p-8 space-y-6"

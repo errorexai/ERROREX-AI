@@ -1,4 +1,14 @@
-import type { LanguageOption, LengthOption, ToneOption } from '../types/errorex';
+import type {
+  ChatThread,
+  DraftItem,
+  FavoriteItem,
+  HistoryItem,
+  LanguageOption,
+  LengthOption,
+  NotificationItem,
+  ToneOption,
+  UserSettings,
+} from '../types/errorex';
 
 export type ChatEmotionMode = 'auto' | 'happy' | 'funny' | 'gussa' | 'naraz' | 'sad' | 'daant' | 'caring';
 
@@ -134,6 +144,29 @@ export interface CartoonPromoteResult {
   cameraAndAudio: string;
   promoCaptionAndHashtags: string;
   negativePrompt: string;
+}
+
+export interface WorkspaceSyncPayload {
+  settings: Partial<UserSettings>;
+  threads: ChatThread[];
+  activeThreadId: string | null;
+  history: HistoryItem[];
+  favorites: FavoriteItem[];
+  drafts: DraftItem[];
+  notifications: NotificationItem[];
+  updatedAt?: string;
+}
+
+export interface CloudBackupSummary {
+  id: string;
+  label: string;
+  summary: {
+    threadsCount: number;
+    historyCount: number;
+    favoritesCount: number;
+    draftsCount: number;
+  };
+  createdAt: string;
 }
 
 async function postJson<T>(url: string, body: unknown): Promise<T> {
@@ -506,5 +539,82 @@ export const aiService = {
 
   async logout(): Promise<void> {
     await postJson<{ ok: boolean }>('/api/auth/logout', {});
+  },
+
+  async getWorkspace(): Promise<WorkspaceSyncPayload | null> {
+    const res = await fetch('/api/workspace', {
+      method: 'GET',
+      credentials: 'same-origin',
+    });
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => ({}))) as { workspace?: WorkspaceSyncPayload | null };
+    return data.workspace || null;
+  },
+
+  async saveWorkspace(workspace: WorkspaceSyncPayload): Promise<WorkspaceSyncPayload | null> {
+    const res = await fetch('/api/workspace', {
+      method: 'PUT',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+      body: JSON.stringify(workspace),
+    });
+    if (!res.ok) {
+      throw new Error('Could not sync workspace right now.');
+    }
+    const data = (await res.json().catch(() => ({}))) as { workspace?: WorkspaceSyncPayload | null };
+    return data.workspace || null;
+  },
+
+  async listBackups(): Promise<CloudBackupSummary[]> {
+    const res = await fetch('/api/backups', {
+      method: 'GET',
+      credentials: 'same-origin',
+    });
+    if (!res.ok) return [];
+    const data = (await res.json().catch(() => ({}))) as { backups?: CloudBackupSummary[] };
+    return Array.isArray(data.backups) ? data.backups : [];
+  },
+
+  async createBackup(label: string, workspace: WorkspaceSyncPayload): Promise<CloudBackupSummary> {
+    const data = await postJson<{ backup: CloudBackupSummary }>('/api/backups', { label, workspace });
+    return data.backup;
+  },
+
+  async restoreBackup(id: string): Promise<WorkspaceSyncPayload | null> {
+    const data = await postJson<{ workspace?: WorkspaceSyncPayload | null }>(
+      `/api/backups/${encodeURIComponent(id)}/restore`,
+      {}
+    );
+    return data.workspace || null;
+  },
+
+  async deleteBackup(id: string): Promise<void> {
+    const res = await fetch(`/api/backups/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      credentials: 'same-origin',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+    });
+    if (!res.ok) {
+      throw new Error('Could not delete backup right now.');
+    }
+  },
+
+  async deleteAccount(): Promise<void> {
+    const res = await fetch('/api/auth/account', {
+      method: 'DELETE',
+      credentials: 'same-origin',
+      headers: {
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(typeof data?.error === 'string' ? data.error : 'Could not remove account right now.');
+    }
   },
 };

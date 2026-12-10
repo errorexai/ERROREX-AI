@@ -23,7 +23,6 @@ export type NavRoute =
   | 'favorites'
   | 'drafts'
   | 'settings'
-  | 'help'
   | 'about';
 
 export type LanguageOption =
