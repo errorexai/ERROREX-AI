@@ -1246,8 +1246,8 @@ export const NaatStudioPage: React.FC = () => {
   return (
     <StudioShell
       kicker="NAAT STUDIO"
-      title="Naat &amp; Devotional Poetry Studio"
-      subtitle="Compose respectful Naat Sharif, Hamd, Manqabat, Salam &amp; Nasheed across 10 languages."
+      title="Naat & Devotional Poetry Studio"
+      subtitle="Compose respectful Naat Sharif, Hamd, Manqabat, Salam & Nasheed across 10 languages."
       isGenerating={isGenerating}
       error={error}
       onRetry={generate}
@@ -1905,28 +1905,38 @@ export const NovelsStudioPage: React.FC = () => {
     }
   }, [activeDraft, clearActiveDraft]);
 
+  const extractGeneratedTitle = (md: string, fallback: string) => {
+    const headingMatch = md.match(/^#{1,3}\s+(.+)$/m);
+    const cleaned = headingMatch?.[1]?.replace(/[*_`#]/g, '').trim();
+    return cleaned ? cleaned.slice(0, 64) : fallback;
+  };
+
   const generate = async () => {
-    if (!plot.trim()) {
-      setError("Tell ERROREX what you'd like to create first.");
-      return;
-    }
+    const safePages = pages.trim() || '5 Pages';
+    const safeType = novelType.trim() || 'Romantic';
+    const safeCategory = category.trim() || 'Complete Mini Novel';
+    const trimmedPlot = plot.trim();
+
     setError(null);
     setIsGenerating(true);
     try {
       const text = await aiService.generateStudioText({
         studio: 'novels',
         params: {
-          plot,
-          pages: pages.trim() || '5 Pages',
-          novelType: novelType.trim() || 'Romantic',
-          category: category.trim() || 'Complete Mini Novel',
+          plot: trimmedPlot,
+          pages: safePages,
+          novelType: safeType,
+          category: safeCategory,
           tone,
           language,
         },
       });
       setOutput(text);
+      const fallbackTitle = trimmedPlot
+        ? `${safeType} (${safePages}): ${trimmedPlot.slice(0, 32)}`
+        : `${safeType} Novel (${safePages})`;
       addHistoryEntry({
-        title: `${novelType || 'Novel'} (${pages || '5 Pages'}): ${plot.slice(0, 32)}`,
+        title: extractGeneratedTitle(text, fallbackTitle),
         preview: text.replace(/[#*`]/g, '').slice(0, 120),
         fullContent: text,
         category: 'Novels',
@@ -1942,8 +1952,8 @@ export const NovelsStudioPage: React.FC = () => {
   return (
     <StudioShell
       kicker="NOVELS STUDIO"
-      title="Novel &amp; Digest Author"
-      subtitle="Write custom pages, novel type, category, and language—structured chapter by chapter."
+      title="Novel & Digest Author"
+      subtitle="Choose or type exact pages (1–30), novel type, category & language—every requested page written completely to the ending."
       isGenerating={isGenerating}
       error={error}
       onRetry={generate}
@@ -1953,7 +1963,7 @@ export const NovelsStudioPage: React.FC = () => {
           {/* Pages (Quick select + User custom input) */}
           <div>
             <label className="mb-1.5 block text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
-              Pages (Pick or Write Your Own)
+              Exact Pages (Pick Preset or Type 1–30 Pages)
             </label>
             <div className="mb-2 flex flex-wrap gap-1.5">
               {NOVEL_PAGE_PRESETS.map((p) => (
@@ -1976,7 +1986,7 @@ export const NovelsStudioPage: React.FC = () => {
               type="text"
               value={pages}
               onChange={(e) => setPages(e.target.value)}
-              placeholder="Write custom pages (e.g., 3 Pages, 8 Pages, 12 Pages)..."
+              placeholder="Write exact pages (e.g., 3 Pages, 8 Pages, 12 Pages, 25 Pages)..."
               className="w-full rounded-xl border px-3 py-2 text-xs outline-none accent-ring-focus"
               style={{
                 backgroundColor: 'var(--bg-input)',
@@ -2101,13 +2111,13 @@ export const NovelsStudioPage: React.FC = () => {
 
           <div>
             <label className="mb-1.5 block text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
-              Novel Plot, Title &amp; Characters
+              Novel Plot, Title &amp; Characters (Optional — or click Write directly)
             </label>
             <textarea
               rows={4}
               value={plot}
               onChange={(e) => setPlot(e.target.value)}
-              placeholder="e.g., Hero Zara aur Heroine Ayan ki kahani, ek purana raaz aur mohabbat..."
+              placeholder="Optional: Hero Zara aur Ayan ki kahani, ya khaali chhor kar seedha Write Complete Novel click karein..."
               className="w-full rounded-xl border p-3 text-sm outline-none accent-ring-focus"
               style={{
                 backgroundColor: 'var(--bg-input)',
@@ -2124,7 +2134,7 @@ export const NovelsStudioPage: React.FC = () => {
             className="shine-btn flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold disabled:opacity-50"
           >
             <BookMarked className="h-4 w-4" />
-            <span>{isGenerating ? 'Writing Novel...' : `Write ${pages || 'Novel'}`}</span>
+            <span>{isGenerating ? 'Writing Complete Novel...' : `Write Complete ${pages || 'Novel'}`}</span>
           </button>
         </>
       }
@@ -2133,7 +2143,12 @@ export const NovelsStudioPage: React.FC = () => {
           <MarkdownOutputCard
             output={output}
             setOutput={setOutput}
-            title={`${novelType || 'Novel'} — ${plot.slice(0, 32)}`}
+            title={extractGeneratedTitle(
+              output,
+              plot.trim()
+                ? `${novelType || 'Novel'} — ${plot.trim().slice(0, 32)}`
+                : `${novelType || 'Novel'} (${pages || '5 Pages'})`
+            )}
             badgeLabel={`${novelType} · ${category} · ${pages} · ${language}`}
             category="Novels"
             route="novels"
@@ -2144,7 +2159,7 @@ export const NovelsStudioPage: React.FC = () => {
           />
         ) : null
       }
-      emptyPlaceholder={<EmptyEditorialPlaceholder label="Set pages, novel type, category & language to begin your novel." />}
+      emptyPlaceholder={<EmptyEditorialPlaceholder label="Pick your pages, novel type & language and click Write Complete Novel." />}
     />
   );
 };

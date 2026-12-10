@@ -1,0 +1,21 @@
+name = "errorex-ai-backend"
+main = "cloudflare/worker.ts"
+compatibility_date = "2025-01-01"
+
+# Bind your Cloudflare D1 Database (create via: npx wrangler d1 create errorex-db)
+[[d1_databases]]
+binding = "DB"
+database_name = "errorex-db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+# Optional: Bind your Cloudflare KV Namespace for fast edge profile/workspace mirror
+# [[kv_namespaces]]
+# binding = "KV"
+# id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+
+# Optional: Bind your Cloudflare R2 Bucket for snapshot archive backups
+# [[r2_buckets]]
+# binding = "R2"
+# bucket_name = "errorex-backups"
+
+# Set WORKER_SECRET via: npx wrangler secret put WORKER_SECRET

@@ -299,6 +299,7 @@ async function generateWithSmartFallback(
     fallbackTimeoutMs?: number;
     retryBudgetMs?: number;
     hedgedFastMode?: boolean;
+    maxOutputTokens?: number;
   }
 ) {
   const buildConfig = (model: string) => {
@@ -316,6 +317,9 @@ async function generateWithSmartFallback(
     if (params.responseSchema) {
       cfg.responseSchema = params.responseSchema;
     }
+    if (params.maxOutputTokens) {
+      cfg.maxOutputTokens = params.maxOutputTokens;
+    }
     return cfg;
   };
 
@@ -332,7 +336,7 @@ async function generateWithSmartFallback(
     const model = candidates[i];
     const hasBackup = i < candidates.length - 1;
     const timeoutMs = i === 0 ? params.primaryTimeoutMs ?? 20_000 : params.fallbackTimeoutMs ?? 24_000;
-    const maxAttempts = hasBackup ? 2 : 2;
+    const maxAttempts = timeoutMs >= 45_000 ? 1 : 2;
     const retryBudgetMs = params.retryBudgetMs ?? (hasBackup ? 20_000 : 26_000);
     try {
       const res = await withRetry(
@@ -646,9 +650,9 @@ function wantsBookPhoto(text: string): boolean {
 }
 
 function buildChatPayload(body: Record<string, unknown>, groundedRef = '') {
-  const prompt = sanitizeText(body?.prompt, 6000);
-  const attachmentText = sanitizeText(body?.attachmentText, 4000);
   const transformAction = sanitizeText(body?.transformAction, 40);
+  const prompt = sanitizeText(body?.prompt, transformAction ? 35000 : 6000);
+  const attachmentText = sanitizeText(body?.attachmentText, 4000);
   const targetLanguage = sanitizeText(body?.targetLanguage, 40);
   const emotion = sanitizeText(body?.emotion, 24).toLowerCase() || 'auto';
   const rawHistory = Array.isArray(body?.history) ? body.history : [];
@@ -1809,12 +1813,32 @@ async function resolveSongTrack(rawQuery: string, kind: SongKind = 'song'): Prom
 
 const AUTH_COOKIE_NAME = 'errorex_session';
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30;
-const IN_MEMORY_SESSION_SECRET = crypto.randomBytes(32);
-const SESSION_SIGNING_SECRET = process.env.SESSION_SECRET
-  ? Buffer.from(process.env.SESSION_SECRET, 'utf8')
-  : IN_MEMORY_SESSION_SECRET;
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const ACCOUNTS_FILE = path.join(DATA_DIR, 'accounts.json');
+const SESSION_SECRET_FILE = path.join(DATA_DIR, '.session-secret');
+
+function loadOrCreateSessionSigningSecret(): Buffer {
+  const envSecret = (process.env.SESSION_SECRET || '').trim();
+  if (envSecret && !envSecret.includes('MY_SESSION_SECRET')) {
+    return Buffer.from(envSecret, 'utf8');
+  }
+  try {
+    if (fs.existsSync(SESSION_SECRET_FILE)) {
+      const hex = fs.readFileSync(SESSION_SECRET_FILE, 'utf8').trim();
+      if (/^[a-f0-9]{64,}$/i.test(hex)) {
+        return Buffer.from(hex, 'hex');
+      }
+    }
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(SESSION_SECRET_FILE, generated, { mode: 0o600 });
+    return Buffer.from(generated, 'hex');
+  } catch {
+    return crypto.randomBytes(32);
+  }
+}
+
+const SESSION_SIGNING_SECRET = loadOrCreateSessionSigningSecret();
 
 interface StoredAccount {
   id: string;
@@ -1832,25 +1856,273 @@ interface PublicAccount {
 
 const DUMMY_PASSWORD_SALT = '00000000000000000000000000000000';
 
-function getSupabaseConfig(): { url: string; key: string } | null {
-  const url = (
-    process.env.SUPABASE_URL ||
-    process.env.NEXT_PUBLIC_SUPABASE_URL ||
-    process.env.VITE_SUPABASE_URL ||
-    ''
-  )
-    .trim()
-    .replace(/\/+$/, '');
-  const key = (
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_SECRET_KEY ||
-    process.env.SUPABASE_KEY ||
-    ''
-  ).trim();
-  if (!url || !key || url.includes('MY_SUPABASE') || key.includes('MY_SUPABASE')) {
+interface CloudflareConfig {
+  accountId: string;
+  apiToken: string;
+  d1DatabaseId: string;
+  kvNamespaceId: string;
+  workerUrl: string;
+  workerToken: string;
+}
+
+function sanitizeWorkerUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed || trimmed.includes('MY_CLOUDFLARE')) return '';
+  try {
+    const parsed = new URL(trimmed);
+    const isHttps = parsed.protocol === 'https:';
+    const isLocalDev =
+      parsed.protocol === 'http:' && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
+    if (!isHttps && !isLocalDev) return '';
+    return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+function getCloudflareConfig(): CloudflareConfig | null {
+  const clean = (v: string | undefined) => {
+    const s = (v || '').trim();
+    return s && !s.includes('MY_CLOUDFLARE') ? s : '';
+  };
+
+  const accountId = clean(process.env.CLOUDFLARE_ACCOUNT_ID || process.env.CF_ACCOUNT_ID);
+  const apiToken = clean(process.env.CLOUDFLARE_API_TOKEN || process.env.CF_API_TOKEN);
+  const d1DatabaseId = clean(process.env.CLOUDFLARE_D1_DATABASE_ID || process.env.CF_D1_DATABASE_ID);
+  const kvNamespaceId = clean(process.env.CLOUDFLARE_KV_NAMESPACE_ID || process.env.CF_KV_NAMESPACE_ID);
+  const workerUrl = sanitizeWorkerUrl(process.env.CLOUDFLARE_WORKER_URL || process.env.CF_WORKER_URL || '');
+  const workerToken = clean(process.env.CLOUDFLARE_WORKER_TOKEN || process.env.CF_WORKER_TOKEN);
+
+  const hasWorker = Boolean(workerUrl && workerToken);
+  const hasD1 = Boolean(accountId && apiToken && d1DatabaseId);
+  const hasKv = Boolean(accountId && apiToken && kvNamespaceId);
+
+  if (!hasWorker && !hasD1 && !hasKv) {
     return null;
   }
-  return { url, key };
+
+  return {
+    accountId,
+    apiToken,
+    d1DatabaseId,
+    kvNamespaceId,
+    workerUrl,
+    workerToken,
+  };
+}
+
+let cfD1SchemaReady = false;
+let cfD1SchemaPromise: Promise<void> | null = null;
+let cfCooldownUntil = 0;
+
+function isCloudflareCoolingDown(): boolean {
+  if (!cfCooldownUntil) return false;
+  if (Date.now() >= cfCooldownUntil) {
+    cfCooldownUntil = 0;
+    return false;
+  }
+  return true;
+}
+
+function markCloudflareTransientCooldown(): void {
+  cfCooldownUntil = Date.now() + 30_000;
+}
+
+async function callCloudflareWorker<T>(
+  cf: CloudflareConfig,
+  endpointPath: string,
+  payload: Record<string, unknown>,
+  timeoutMs = 9_000
+): Promise<{ ok: boolean; status: number; data: T | null }> {
+  if (!cf.workerUrl || !cf.workerToken || isCloudflareCoolingDown()) {
+    return { ok: false, status: 0, data: null };
+  }
+  try {
+    const res = await fetch(`${cf.workerUrl}${endpointPath}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${cf.workerToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const data = (await res.json().catch(() => null)) as T | null;
+    return { ok: res.ok, status: res.status, data };
+  } catch (err) {
+    markCloudflareTransientCooldown();
+    console.warn('[Cloudflare Worker] request fallback:', err instanceof Error ? err.message : String(err));
+    return { ok: false, status: 0, data: null };
+  }
+}
+
+async function rawQueryCloudflareD1<T = Record<string, unknown>>(
+  cf: CloudflareConfig,
+  sql: string,
+  params: unknown[] = [],
+  timeoutMs = 9_000
+): Promise<{ ok: boolean; results: T[]; error?: string }> {
+  if (!cf.accountId || !cf.apiToken || !cf.d1DatabaseId) {
+    return { ok: false, results: [], error: 'Cloudflare D1 not configured' };
+  }
+  const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cf.accountId)}/d1/database/${encodeURIComponent(cf.d1DatabaseId)}/query`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${cf.apiToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ sql, params }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const json = (await res.json().catch(() => null)) as {
+    success?: boolean;
+    errors?: Array<{ message?: string }>;
+    result?: Array<{ success?: boolean; results?: T[] }>;
+  } | null;
+
+  if (!res.ok || !json?.success) {
+    const errMsg = json?.errors?.[0]?.message || `HTTP ${res.status}`;
+    return { ok: false, results: [], error: errMsg };
+  }
+  const first = json.result?.[0];
+  return { ok: true, results: Array.isArray(first?.results) ? first.results : [] };
+}
+
+async function ensureCloudflareD1Schema(cf: CloudflareConfig): Promise<void> {
+  if (cfD1SchemaReady || !cf.accountId || !cf.apiToken || !cf.d1DatabaseId) return;
+  if (cfD1SchemaPromise) {
+    await cfD1SchemaPromise;
+    return;
+  }
+  cfD1SchemaPromise = (async () => {
+    try {
+      const statements = [
+        `CREATE TABLE IF NOT EXISTS errorex_accounts (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          email TEXT NOT NULL UNIQUE,
+          password_hash TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        )`,
+        `CREATE TABLE IF NOT EXISTS errorex_profiles (
+          user_id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          email TEXT NOT NULL,
+          appearance TEXT NOT NULL DEFAULT 'dark',
+          shine_color TEXT NOT NULL DEFAULT 'royal-gold',
+          default_language TEXT NOT NULL DEFAULT 'English',
+          updated_at TEXT NOT NULL,
+          FOREIGN KEY (user_id) REFERENCES errorex_accounts(id) ON DELETE CASCADE
+        )`,
+        `CREATE TABLE IF NOT EXISTS errorex_workspaces (
+          user_id TEXT PRIMARY KEY,
+          settings TEXT NOT NULL DEFAULT '{}',
+          threads TEXT NOT NULL DEFAULT '[]',
+          active_thread_id TEXT,
+          history TEXT NOT NULL DEFAULT '[]',
+          favorites TEXT NOT NULL DEFAULT '[]',
+          drafts TEXT NOT NULL DEFAULT '[]',
+          notifications TEXT NOT NULL DEFAULT '[]',
+          updated_at TEXT NOT NULL,
+          FOREIGN KEY (user_id) REFERENCES errorex_accounts(id) ON DELETE CASCADE
+        )`,
+        `CREATE TABLE IF NOT EXISTS errorex_backups (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          label TEXT NOT NULL,
+          payload TEXT NOT NULL,
+          summary TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL,
+          FOREIGN KEY (user_id) REFERENCES errorex_accounts(id) ON DELETE CASCADE
+        )`,
+        `CREATE INDEX IF NOT EXISTS idx_errorex_accounts_email ON errorex_accounts (email)`,
+        `CREATE INDEX IF NOT EXISTS idx_errorex_backups_user_created ON errorex_backups (user_id, created_at DESC)`,
+      ];
+      for (const sql of statements) {
+        const res = await rawQueryCloudflareD1(cf, sql, [], 10_000);
+        if (!res.ok) {
+          console.warn('[Cloudflare D1] schema init warning:', res.error);
+          return;
+        }
+      }
+      cfD1SchemaReady = true;
+    } catch (err) {
+      console.warn('[Cloudflare D1] schema init fallback:', err instanceof Error ? err.message : String(err));
+    } finally {
+      cfD1SchemaPromise = null;
+    }
+  })();
+  await cfD1SchemaPromise;
+}
+
+async function queryCloudflareD1<T = Record<string, unknown>>(
+  cf: CloudflareConfig,
+  sql: string,
+  params: unknown[] = [],
+  timeoutMs = 9_000
+): Promise<{ ok: boolean; results: T[]; error?: string }> {
+  if (!cf.accountId || !cf.apiToken || !cf.d1DatabaseId || isCloudflareCoolingDown()) {
+    return { ok: false, results: [] };
+  }
+  try {
+    await ensureCloudflareD1Schema(cf);
+    return await rawQueryCloudflareD1<T>(cf, sql, params, timeoutMs);
+  } catch (err) {
+    markCloudflareTransientCooldown();
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn('[Cloudflare D1] query fallback:', msg);
+    return { ok: false, results: [], error: msg };
+  }
+}
+
+async function cfKvGet<T>(cf: CloudflareConfig, key: string): Promise<T | null> {
+  if (!cf.accountId || !cf.apiToken || !cf.kvNamespaceId || isCloudflareCoolingDown()) return null;
+  try {
+    const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cf.accountId)}/storage/kv/namespaces/${encodeURIComponent(cf.kvNamespaceId)}/values/${encodeURIComponent(key)}`;
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${cf.apiToken}` },
+      signal: AbortSignal.timeout(7_000),
+    });
+    if (!res.ok) return null;
+    return (await res.json().catch(() => null)) as T | null;
+  } catch {
+    return null;
+  }
+}
+
+async function cfKvPut(cf: CloudflareConfig, key: string, value: unknown): Promise<boolean> {
+  if (!cf.accountId || !cf.apiToken || !cf.kvNamespaceId || isCloudflareCoolingDown()) return false;
+  try {
+    const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cf.accountId)}/storage/kv/namespaces/${encodeURIComponent(cf.kvNamespaceId)}/values/${encodeURIComponent(key)}`;
+    const res = await fetch(url, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${cf.apiToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(value),
+      signal: AbortSignal.timeout(8_000),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function cfKvDelete(cf: CloudflareConfig, key: string): Promise<void> {
+  if (!cf.accountId || !cf.apiToken || !cf.kvNamespaceId || isCloudflareCoolingDown()) return;
+  try {
+    const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cf.accountId)}/storage/kv/namespaces/${encodeURIComponent(cf.kvNamespaceId)}/values/${encodeURIComponent(key)}`;
+    await fetch(url, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${cf.apiToken}` },
+      signal: AbortSignal.timeout(7_000),
+    });
+  } catch {
+    // Ignore cleanup errors
+  }
 }
 
 function readLocalAccountsStore(): StoredAccount[] {
@@ -1872,119 +2144,134 @@ function writeLocalAccountsStore(accounts: StoredAccount[]): void {
 }
 
 async function findAccountByEmail(email: string): Promise<StoredAccount | null> {
-  const sb = getSupabaseConfig();
-  if (sb && !isSupabaseTableMissing('errorex_accounts')) {
-    try {
-      const res = await fetch(
-        `${sb.url}/rest/v1/errorex_accounts?email=eq.${encodeURIComponent(email)}&select=*&limit=1`,
-        {
-          headers: {
-            apikey: sb.key,
-            Authorization: `Bearer ${sb.key}`,
-          },
-          signal: AbortSignal.timeout(8_000),
-        }
-      );
-      if (res.ok) {
-        const rows = (await res.json()) as Array<{
-          id: string;
-          name?: string;
-          email: string;
-          password_hash: string;
-          created_at?: string;
-        }>;
-        if (rows[0]) {
-          return {
-            id: rows[0].id,
-            name: rows[0].name || rows[0].email.split('@')[0] || 'User',
-            email: rows[0].email,
-            passwordHash: rows[0].password_hash,
-            createdAt: rows[0].created_at || new Date().toISOString(),
-          };
-        }
-      } else if (res.status === 404) {
-        const detail = await res.text().catch(() => '');
-        markSupabaseTableMissingIfPgrst205('errorex_accounts', res.status, detail);
+  const cf = getCloudflareConfig();
+  if (cf) {
+    if (cf.workerUrl && cf.workerToken) {
+      const wr = await callCloudflareWorker<{ account?: StoredAccount | null }>(cf, '/accounts/find-by-email', {
+        email,
+      });
+      if (wr.ok && wr.data?.account) {
+        return wr.data.account;
       }
-    } catch (err) {
-      console.warn('[Supabase] email lookup fallback:', err);
+    }
+    if (cf.d1DatabaseId) {
+      const d1 = await queryCloudflareD1<{
+        id: string;
+        name?: string;
+        email: string;
+        password_hash: string;
+        created_at?: string;
+      }>(cf, 'SELECT id, name, email, password_hash, created_at FROM errorex_accounts WHERE email = ? LIMIT 1', [email]);
+      if (d1.ok && d1.results[0]) {
+        const row = d1.results[0];
+        return {
+          id: row.id,
+          name: row.name || row.email.split('@')[0] || 'User',
+          email: row.email,
+          passwordHash: row.password_hash,
+          createdAt: row.created_at || new Date().toISOString(),
+        };
+      }
+    }
+    if (cf.kvNamespaceId) {
+      const kvAcc = await cfKvGet<StoredAccount>(cf, `account:email:${email}`);
+      if (kvAcc?.id) return kvAcc;
     }
   }
   const localMatch = readLocalAccountsStore().find((acc) => acc.email === email) || null;
-  if (localMatch && sb && !isSupabaseTableMissing('errorex_accounts')) {
-    void ensureAccountInSupabase(localMatch.id);
+  if (localMatch && cf) {
+    void upsertAccountRowInCloudflare(localMatch);
   }
   return localMatch;
 }
 
 async function findAccountById(id: string): Promise<StoredAccount | null> {
-  const sb = getSupabaseConfig();
-  if (sb && !isSupabaseTableMissing('errorex_accounts')) {
-    try {
-      const res = await fetch(
-        `${sb.url}/rest/v1/errorex_accounts?id=eq.${encodeURIComponent(id)}&select=*&limit=1`,
-        {
-          headers: {
-            apikey: sb.key,
-            Authorization: `Bearer ${sb.key}`,
-          },
-          signal: AbortSignal.timeout(8_000),
-        }
-      );
-      if (res.ok) {
-        const rows = (await res.json()) as Array<{
-          id: string;
-          name?: string;
-          email: string;
-          password_hash: string;
-          created_at?: string;
-        }>;
-        if (rows[0]) {
-          return {
-            id: rows[0].id,
-            name: rows[0].name || rows[0].email.split('@')[0] || 'User',
-            email: rows[0].email,
-            passwordHash: rows[0].password_hash,
-            createdAt: rows[0].created_at || new Date().toISOString(),
-          };
-        }
-      } else if (res.status === 404) {
-        const detail = await res.text().catch(() => '');
-        markSupabaseTableMissingIfPgrst205('errorex_accounts', res.status, detail);
+  const cf = getCloudflareConfig();
+  if (cf) {
+    if (cf.workerUrl && cf.workerToken) {
+      const wr = await callCloudflareWorker<{ account?: StoredAccount | null }>(cf, '/accounts/find-by-id', { id });
+      if (wr.ok && wr.data?.account) {
+        return wr.data.account;
       }
-    } catch (err) {
-      console.warn('[Supabase] id lookup fallback:', err);
+    }
+    if (cf.d1DatabaseId) {
+      const d1 = await queryCloudflareD1<{
+        id: string;
+        name?: string;
+        email: string;
+        password_hash: string;
+        created_at?: string;
+      }>(cf, 'SELECT id, name, email, password_hash, created_at FROM errorex_accounts WHERE id = ? LIMIT 1', [id]);
+      if (d1.ok && d1.results[0]) {
+        const row = d1.results[0];
+        return {
+          id: row.id,
+          name: row.name || row.email.split('@')[0] || 'User',
+          email: row.email,
+          passwordHash: row.password_hash,
+          createdAt: row.created_at || new Date().toISOString(),
+        };
+      }
+    }
+    if (cf.kvNamespaceId) {
+      const kvAcc = await cfKvGet<StoredAccount>(cf, `account:id:${id}`);
+      if (kvAcc?.id) return kvAcc;
     }
   }
   const localMatch = readLocalAccountsStore().find((acc) => acc.id === id) || null;
-  if (localMatch && sb && !isSupabaseTableMissing('errorex_accounts')) {
-    void ensureAccountInSupabase(localMatch.id);
+  if (localMatch && cf) {
+    void upsertAccountRowInCloudflare(localMatch);
   }
   return localMatch;
 }
 
 async function createStoredAccount(account: StoredAccount): Promise<'created' | 'conflict'> {
-  const sb = getSupabaseConfig();
-  if (sb) {
-    try {
-      const result = await upsertSupabaseRowResilient(sb, 'errorex_accounts', null, {
+  const cf = getCloudflareConfig();
+  if (cf) {
+    if (cf.workerUrl && cf.workerToken) {
+      const wr = await callCloudflareWorker<{ status?: string }>(cf, '/accounts/create', {
         id: account.id,
         name: account.name,
         email: account.email,
-        password_hash: account.passwordHash,
-        created_at: account.createdAt,
+        passwordHash: account.passwordHash,
+        createdAt: account.createdAt,
       });
-      if (result.status === 409 || result.detail.includes('duplicate') || result.detail.includes('23505')) {
-        return 'conflict';
-      }
-      if (result.ok) {
+      if (wr.status === 409) return 'conflict';
+      if (wr.ok) {
+        const accounts = readLocalAccountsStore();
+        if (!accounts.some((a) => a.id === account.id)) {
+          writeLocalAccountsStore([...accounts, account]);
+        }
         return 'created';
       }
-      if (!result.missingTable) {
-        console.warn('[Supabase] errorex_accounts insert failed:', result.status, result.detail.slice(0, 180));
+    }
+    if (cf.d1DatabaseId) {
+      const existing = await queryCloudflareD1<{ id: string }>(
+        cf,
+        'SELECT id FROM errorex_accounts WHERE email = ? LIMIT 1',
+        [account.email]
+      );
+      if (existing.ok && existing.results[0]) {
+        return 'conflict';
       }
-    } catch (err) {
-      console.warn('[Supabase] insert fallback:', err);
+      const d1 = await queryCloudflareD1(
+        cf,
+        `INSERT INTO errorex_accounts (id, name, email, password_hash, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, email = excluded.email, password_hash = excluded.password_hash`,
+        [account.id, account.name, account.email, account.passwordHash, account.createdAt]
+      );
+      if (!d1.ok && d1.error?.includes('UNIQUE')) {
+        return 'conflict';
+      }
+    }
+    if (cf.kvNamespaceId) {
+      const existingKv = await cfKvGet<StoredAccount>(cf, `account:email:${account.email}`);
+      if (existingKv?.id && existingKv.id !== account.id) {
+        return 'conflict';
+      }
+      await cfKvPut(cf, `account:email:${account.email}`, account);
+      await cfKvPut(cf, `account:id:${account.id}`, account);
     }
   }
   const accounts = readLocalAccountsStore();
@@ -2077,195 +2364,203 @@ function summarizeWorkspace(ws: WorkspacePayload): BackupSummary {
   };
 }
 
-const missingSupabaseTableUntil = new Map<string, number>();
-
-function isSupabaseTableMissing(table: string): boolean {
-  const until = missingSupabaseTableUntil.get(table);
-  if (!until) return false;
-  if (Date.now() >= until) {
-    missingSupabaseTableUntil.delete(table);
-    return false;
-  }
-  return true;
-}
-
-function markSupabaseTableMissingIfPgrst205(table: string, status: number, detail: string): boolean {
-  if (status === 404 && (detail.includes('PGRST205') || detail.includes('Could not find the table'))) {
-    missingSupabaseTableUntil.set(table, Date.now() + 60_000);
-    return true;
-  }
-  return false;
-}
-
-async function upsertSupabaseRowResilient(
-  sb: { url: string; key: string },
-  table: string,
-  onConflict: string | null,
-  row: Record<string, unknown>,
-  timeoutMs = 8_000
-): Promise<{ ok: boolean; status: number; detail: string; missingTable?: boolean }> {
-  if (isSupabaseTableMissing(table)) {
-    return { ok: false, status: 404, detail: 'PGRST205', missingTable: true };
-  }
-
-  const payload: Record<string, unknown> = { ...row };
-  let activeConflict = onConflict;
-
-  for (let attempt = 0; attempt < 10; attempt++) {
-    const endpoint = activeConflict
-      ? `${sb.url}/rest/v1/${table}?on_conflict=${encodeURIComponent(activeConflict)}`
-      : `${sb.url}/rest/v1/${table}`;
-    const prefer = activeConflict ? 'resolution=merge-duplicates,return=minimal' : 'return=minimal';
-
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        apikey: sb.key,
-        Authorization: `Bearer ${sb.key}`,
-        'Content-Type': 'application/json',
-        Prefer: prefer,
-      },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-
-    if (res.ok) {
-      return { ok: true, status: res.status, detail: '' };
-    }
-
-    const detail = await res.text().catch(() => '');
-    if (markSupabaseTableMissingIfPgrst205(table, res.status, detail)) {
-      return { ok: false, status: res.status, detail, missingTable: true };
-    }
-
-    const missingColMatch = detail.match(/Could not find the '([^']+)' column/i);
-    if (res.status === 400 && missingColMatch) {
-      const missingCol = missingColMatch[1];
-      if (missingCol === 'user_id' && table === 'errorex_profiles' && 'user_id' in payload) {
-        const uid = payload.user_id;
-        delete payload.user_id;
-        payload.id = uid;
-        activeConflict = 'id';
-        continue;
-      }
-      if (missingCol && missingCol !== 'id' && missingCol !== 'user_id' && missingCol in payload) {
-        delete payload[missingCol];
-        continue;
-      }
-    }
-
-    return { ok: false, status: res.status, detail };
-  }
-
-  return { ok: false, status: 400, detail: 'Exceeded schema fallback attempts' };
-}
-
-async function upsertAccountRowInSupabase(account: StoredAccount): Promise<void> {
-  const sb = getSupabaseConfig();
-  if (!sb) return;
+async function upsertAccountRowInCloudflare(account: StoredAccount): Promise<void> {
+  const cf = getCloudflareConfig();
+  if (!cf) return;
   try {
-    const result = await upsertSupabaseRowResilient(sb, 'errorex_accounts', 'id', {
-      id: account.id,
-      name: account.name,
-      email: account.email,
-      password_hash: account.passwordHash,
-      created_at: account.createdAt,
-    });
-    if (!result.ok && !result.missingTable) {
-      console.warn('[Supabase] errorex_accounts upsert failed:', result.status, result.detail.slice(0, 180));
+    if (cf.workerUrl && cf.workerToken) {
+      await callCloudflareWorker(cf, '/accounts/create', {
+        id: account.id,
+        name: account.name,
+        email: account.email,
+        passwordHash: account.passwordHash,
+        createdAt: account.createdAt,
+      });
+    }
+    if (cf.d1DatabaseId) {
+      await queryCloudflareD1(
+        cf,
+        `INSERT INTO errorex_accounts (id, name, email, password_hash, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, email = excluded.email, password_hash = excluded.password_hash`,
+        [account.id, account.name, account.email, account.passwordHash, account.createdAt]
+      );
+    }
+    if (cf.kvNamespaceId) {
+      await cfKvPut(cf, `account:email:${account.email}`, account);
+      await cfKvPut(cf, `account:id:${account.id}`, account);
     }
   } catch (err) {
-    console.warn('[Supabase] errorex_accounts upsert notice:', err);
+    console.warn('[Cloudflare] account sync notice:', err);
   }
 }
 
-async function ensureAccountInSupabase(userId: string): Promise<void> {
+async function ensureAccountInCloudflare(userId: string): Promise<void> {
   const localAcc = readLocalAccountsStore().find((acc) => acc.id === userId);
   if (localAcc) {
-    await upsertAccountRowInSupabase(localAcc);
+    await upsertAccountRowInCloudflare(localAcc);
   }
 }
 
-async function syncProfileToSupabase(
+async function syncProfileToCloudflare(
   account: Pick<StoredAccount, 'id' | 'name' | 'email'>,
   settings?: Record<string, unknown>
 ): Promise<void> {
-  const sb = getSupabaseConfig();
-  if (!sb) return;
+  const cf = getCloudflareConfig();
+  if (!cf) return;
   try {
-    await ensureAccountInSupabase(account.id);
+    await ensureAccountInCloudflare(account.id);
     const appearance = typeof settings?.appearance === 'string' ? settings.appearance : 'dark';
     const shineColor = typeof settings?.shineColor === 'string' ? settings.shineColor : 'royal-gold';
     const defaultLanguage = typeof settings?.defaultLanguage === 'string' ? settings.defaultLanguage : 'English';
-    const result = await upsertSupabaseRowResilient(sb, 'errorex_profiles', 'user_id', {
-      user_id: account.id,
-      name: account.name,
-      email: account.email,
-      appearance,
-      shine_color: shineColor,
-      default_language: defaultLanguage,
-      updated_at: new Date().toISOString(),
-    });
-    if (!result.ok && !result.missingTable) {
-      console.warn('[Supabase] errorex_profiles upsert failed:', result.status, result.detail.slice(0, 180));
+    const updatedAt = new Date().toISOString();
+
+    if (cf.workerUrl && cf.workerToken) {
+      await callCloudflareWorker(cf, '/profiles/upsert', {
+        userId: account.id,
+        name: account.name,
+        email: account.email,
+        appearance,
+        shineColor,
+        defaultLanguage,
+        updatedAt,
+      });
+    }
+    if (cf.d1DatabaseId) {
+      await queryCloudflareD1(
+        cf,
+        `INSERT INTO errorex_profiles (user_id, name, email, appearance, shine_color, default_language, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           name = excluded.name,
+           email = excluded.email,
+           appearance = excluded.appearance,
+           shine_color = excluded.shine_color,
+           default_language = excluded.default_language,
+           updated_at = excluded.updated_at`,
+        [account.id, account.name, account.email, appearance, shineColor, defaultLanguage, updatedAt]
+      );
+    }
+    if (cf.kvNamespaceId) {
+      await cfKvPut(cf, `profile:${account.id}`, {
+        userId: account.id,
+        name: account.name,
+        email: account.email,
+        appearance,
+        shineColor,
+        defaultLanguage,
+        updatedAt,
+      });
     }
   } catch (err) {
-    console.warn('[Supabase] errorex_profiles upsert notice:', err);
+    console.warn('[Cloudflare] profile upsert notice:', err);
   }
 }
 
-let localSupabaseSyncAttempted = false;
-async function syncAllLocalDataToSupabaseOnce(): Promise<void> {
-  if (localSupabaseSyncAttempted) return;
-  const sb = getSupabaseConfig();
-  if (!sb) return;
-  localSupabaseSyncAttempted = true;
+let localCloudflareSyncAttempted = false;
+async function syncAllLocalDataToCloudflareOnce(): Promise<void> {
+  if (localCloudflareSyncAttempted) return;
+  const cf = getCloudflareConfig();
+  if (!cf) return;
+  localCloudflareSyncAttempted = true;
 
   try {
     const accounts = readLocalAccountsStore();
     for (const acc of accounts) {
-      await upsertAccountRowInSupabase(acc);
+      await upsertAccountRowInCloudflare(acc);
       const localWs = readLocalWorkspace(acc.id);
-      await syncProfileToSupabase(acc, localWs?.settings);
+      await syncProfileToCloudflare(acc, localWs?.settings);
       if (localWs) {
-        await upsertSupabaseRowResilient(
-          sb,
-          'errorex_workspaces',
-          'user_id',
-          {
-            user_id: acc.id,
-            settings: localWs.settings,
-            threads: localWs.threads,
-            active_thread_id: localWs.activeThreadId,
-            history: localWs.history,
-            favorites: localWs.favorites,
-            drafts: localWs.drafts,
-            notifications: localWs.notifications,
-            updated_at: localWs.updatedAt,
-          },
-          10_000
-        );
+        await saveWorkspaceToCloudflare(cf, acc.id, localWs);
       }
       const localBkps = readLocalBackups(acc.id);
       for (const bkp of localBkps) {
-        await upsertSupabaseRowResilient(
-          sb,
-          'errorex_backups',
-          'id',
-          {
-            id: bkp.id,
-            user_id: bkp.userId,
-            label: bkp.label,
-            payload: bkp.payload,
-            summary: bkp.summary,
-            created_at: bkp.createdAt,
-          },
-          10_000
-        );
+        await saveBackupToCloudflare(cf, bkp);
       }
     }
   } catch (err) {
-    console.warn('[Supabase] background migration notice:', err);
+    console.warn('[Cloudflare] background sync notice:', err);
+  }
+}
+
+async function saveWorkspaceToCloudflare(
+  cf: CloudflareConfig,
+  userId: string,
+  clean: WorkspacePayload
+): Promise<void> {
+  if (cf.workerUrl && cf.workerToken) {
+    await callCloudflareWorker(cf, '/workspaces/save', { userId, workspace: clean }, 10_000);
+  }
+  if (cf.d1DatabaseId) {
+    await queryCloudflareD1(
+      cf,
+      `INSERT INTO errorex_workspaces (user_id, settings, threads, active_thread_id, history, favorites, drafts, notifications, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         settings = excluded.settings,
+         threads = excluded.threads,
+         active_thread_id = excluded.active_thread_id,
+         history = excluded.history,
+         favorites = excluded.favorites,
+         drafts = excluded.drafts,
+         notifications = excluded.notifications,
+         updated_at = excluded.updated_at`,
+      [
+        userId,
+        JSON.stringify(clean.settings),
+        JSON.stringify(clean.threads),
+        clean.activeThreadId,
+        JSON.stringify(clean.history),
+        JSON.stringify(clean.favorites),
+        JSON.stringify(clean.drafts),
+        JSON.stringify(clean.notifications),
+        clean.updatedAt,
+      ],
+      10_000
+    );
+  }
+  if (cf.kvNamespaceId) {
+    await cfKvPut(cf, `workspace:${userId}`, clean);
+  }
+}
+
+async function saveBackupToCloudflare(cf: CloudflareConfig, record: StoredBackupRecord): Promise<void> {
+  if (cf.workerUrl && cf.workerToken) {
+    await callCloudflareWorker(
+      cf,
+      '/backups/create',
+      {
+        id: record.id,
+        userId: record.userId,
+        label: record.label,
+        payload: record.payload,
+        summary: record.summary,
+        createdAt: record.createdAt,
+      },
+      10_000
+    );
+  }
+  if (cf.d1DatabaseId) {
+    await queryCloudflareD1(
+      cf,
+      `INSERT INTO errorex_backups (id, user_id, label, payload, summary, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET label = excluded.label, payload = excluded.payload, summary = excluded.summary`,
+      [
+        record.id,
+        record.userId,
+        record.label,
+        JSON.stringify(record.payload),
+        JSON.stringify(record.summary),
+        record.createdAt,
+      ],
+      10_000
+    );
+  }
+  if (cf.kvNamespaceId) {
+    const existingList = (await cfKvGet<StoredBackupRecord[]>(cf, `backups:${record.userId}`)) || [];
+    const deduped = [record, ...existingList.filter((b) => b.id !== record.id)].slice(0, 25);
+    await cfKvPut(cf, `backups:${record.userId}`, deduped);
   }
 }
 
@@ -2290,48 +2585,42 @@ function writeLocalWorkspace(userId: string, workspace: WorkspacePayload): void 
 }
 
 async function getUserWorkspace(userId: string): Promise<WorkspacePayload | null> {
-  const sb = getSupabaseConfig();
-  if (sb && !isSupabaseTableMissing('errorex_workspaces')) {
-    try {
-      const res = await fetch(
-        `${sb.url}/rest/v1/errorex_workspaces?user_id=eq.${encodeURIComponent(userId)}&select=*&limit=1`,
-        {
-          headers: {
-            apikey: sb.key,
-            Authorization: `Bearer ${sb.key}`,
-          },
-          signal: AbortSignal.timeout(8_000),
-        }
-      );
-      if (res.ok) {
-        const rows = (await res.json()) as Array<{
-          settings?: Record<string, unknown>;
-          threads?: unknown[];
-          active_thread_id?: string | null;
-          history?: unknown[];
-          favorites?: unknown[];
-          drafts?: unknown[];
-          notifications?: unknown[];
-          updated_at?: string;
-        }>;
-        if (rows[0]) {
-          return normalizeWorkspacePayload({
-            settings: rows[0].settings,
-            threads: rows[0].threads,
-            activeThreadId: rows[0].active_thread_id,
-            history: rows[0].history,
-            favorites: rows[0].favorites,
-            drafts: rows[0].drafts,
-            notifications: rows[0].notifications,
-            updatedAt: rows[0].updated_at,
-          });
-        }
-      } else if (res.status === 404) {
-        const detail = await res.text().catch(() => '');
-        markSupabaseTableMissingIfPgrst205('errorex_workspaces', res.status, detail);
+  const cf = getCloudflareConfig();
+  if (cf) {
+    if (cf.workerUrl && cf.workerToken) {
+      const wr = await callCloudflareWorker<{ workspace?: unknown }>(cf, '/workspaces/get', { userId });
+      if (wr.ok && wr.data?.workspace) {
+        return normalizeWorkspacePayload(wr.data.workspace);
       }
-    } catch (err) {
-      console.warn('[Supabase] workspace read fallback:', err);
+    }
+    if (cf.d1DatabaseId) {
+      const d1 = await queryCloudflareD1<{
+        settings?: string;
+        threads?: string;
+        active_thread_id?: string | null;
+        history?: string;
+        favorites?: string;
+        drafts?: string;
+        notifications?: string;
+        updated_at?: string;
+      }>(cf, 'SELECT * FROM errorex_workspaces WHERE user_id = ? LIMIT 1', [userId]);
+      if (d1.ok && d1.results[0]) {
+        const row = d1.results[0];
+        return normalizeWorkspacePayload({
+          settings: safeJsonParse(row.settings, {}),
+          threads: safeJsonParse(row.threads, []),
+          activeThreadId: row.active_thread_id,
+          history: safeJsonParse(row.history, []),
+          favorites: safeJsonParse(row.favorites, []),
+          drafts: safeJsonParse(row.drafts, []),
+          notifications: safeJsonParse(row.notifications, []),
+          updatedAt: row.updated_at,
+        });
+      }
+    }
+    if (cf.kvNamespaceId) {
+      const kvWs = await cfKvGet<unknown>(cf, `workspace:${userId}`);
+      if (kvWs) return normalizeWorkspacePayload(kvWs);
     }
   }
   return readLocalWorkspace(userId);
@@ -2341,36 +2630,17 @@ async function saveUserWorkspace(userId: string, payload: WorkspacePayload): Pro
   const clean = { ...normalizeWorkspacePayload(payload), updatedAt: new Date().toISOString() };
   writeLocalWorkspace(userId, clean);
 
-  const sb = getSupabaseConfig();
-  if (sb) {
+  const cf = getCloudflareConfig();
+  if (cf) {
     try {
-      await ensureAccountInSupabase(userId);
+      await ensureAccountInCloudflare(userId);
       const account = await findAccountById(userId);
       if (account) {
-        await syncProfileToSupabase(account, clean.settings);
+        await syncProfileToCloudflare(account, clean.settings);
       }
-      const result = await upsertSupabaseRowResilient(
-        sb,
-        'errorex_workspaces',
-        'user_id',
-        {
-          user_id: userId,
-          settings: clean.settings,
-          threads: clean.threads,
-          active_thread_id: clean.activeThreadId,
-          history: clean.history,
-          favorites: clean.favorites,
-          drafts: clean.drafts,
-          notifications: clean.notifications,
-          updated_at: clean.updatedAt,
-        },
-        10_000
-      );
-      if (!result.ok && !result.missingTable) {
-        console.warn('[Supabase] workspace upsert status:', result.status, result.detail.slice(0, 180));
-      }
+      await saveWorkspaceToCloudflare(cf, userId, clean);
     } catch (err) {
-      console.warn('[Supabase] workspace upsert fallback:', err);
+      console.warn('[Cloudflare] workspace upsert fallback:', err);
     }
   }
 
@@ -2400,43 +2670,52 @@ function writeLocalBackups(userId: string, records: StoredBackupRecord[]): void 
 async function listUserBackups(
   userId: string
 ): Promise<Array<{ id: string; label: string; summary: BackupSummary; createdAt: string }>> {
-  const sb = getSupabaseConfig();
-  if (sb && !isSupabaseTableMissing('errorex_backups')) {
-    try {
-      const res = await fetch(
-        `${sb.url}/rest/v1/errorex_backups?user_id=eq.${encodeURIComponent(userId)}&select=*&order=created_at.desc&limit=25`,
-        {
-          headers: {
-            apikey: sb.key,
-            Authorization: `Bearer ${sb.key}`,
-          },
-          signal: AbortSignal.timeout(8_000),
-        }
-      );
-      if (res.ok) {
-        const rows = (await res.json()) as Array<{
-          id: string;
-          label: string;
-          summary?: BackupSummary;
-          created_at: string;
-        }>;
-        return rows.map((r) => ({
-          id: r.id,
-          label: r.label,
-          summary: {
-            threadsCount: Number(r.summary?.threadsCount || 0),
-            historyCount: Number(r.summary?.historyCount || 0),
-            favoritesCount: Number(r.summary?.favoritesCount || 0),
-            draftsCount: Number(r.summary?.draftsCount || 0),
-          },
-          createdAt: r.created_at,
-        }));
-      } else if (res.status === 404) {
-        const detail = await res.text().catch(() => '');
-        markSupabaseTableMissingIfPgrst205('errorex_backups', res.status, detail);
+  const cf = getCloudflareConfig();
+  if (cf) {
+    if (cf.workerUrl && cf.workerToken) {
+      const wr = await callCloudflareWorker<{
+        backups?: Array<{ id: string; label: string; summary: BackupSummary; createdAt: string }>;
+      }>(cf, '/backups/list', { userId });
+      if (wr.ok && Array.isArray(wr.data?.backups)) {
+        return wr.data.backups;
       }
-    } catch (err) {
-      console.warn('[Supabase] list backups fallback:', err);
+    }
+    if (cf.d1DatabaseId) {
+      const d1 = await queryCloudflareD1<{
+        id: string;
+        label: string;
+        summary?: string;
+        created_at: string;
+      }>(cf, 'SELECT id, label, summary, created_at FROM errorex_backups WHERE user_id = ? ORDER BY created_at DESC LIMIT 25', [
+        userId,
+      ]);
+      if (d1.ok) {
+        return d1.results.map((r) => {
+          const s = safeJsonParse<Partial<BackupSummary>>(r.summary, {});
+          return {
+            id: r.id,
+            label: r.label,
+            summary: {
+              threadsCount: Number(s.threadsCount || 0),
+              historyCount: Number(s.historyCount || 0),
+              favoritesCount: Number(s.favoritesCount || 0),
+              draftsCount: Number(s.draftsCount || 0),
+            },
+            createdAt: r.created_at,
+          };
+        });
+      }
+    }
+    if (cf.kvNamespaceId) {
+      const kvList = await cfKvGet<StoredBackupRecord[]>(cf, `backups:${userId}`);
+      if (Array.isArray(kvList)) {
+        return kvList.map((b) => ({
+          id: b.id,
+          label: b.label,
+          summary: b.summary,
+          createdAt: b.createdAt,
+        }));
+      }
     }
   }
   return readLocalBackups(userId).map((b) => ({
@@ -2466,29 +2745,13 @@ async function createUserBackup(
   const localExisting = readLocalBackups(userId);
   writeLocalBackups(userId, [record, ...localExisting].slice(0, 25));
 
-  const sb = getSupabaseConfig();
-  if (sb) {
+  const cf = getCloudflareConfig();
+  if (cf) {
     try {
-      await ensureAccountInSupabase(userId);
-      const result = await upsertSupabaseRowResilient(
-        sb,
-        'errorex_backups',
-        'id',
-        {
-          id: record.id,
-          user_id: record.userId,
-          label: record.label,
-          payload: record.payload,
-          summary: record.summary,
-          created_at: record.createdAt,
-        },
-        10_000
-      );
-      if (!result.ok && !result.missingTable) {
-        console.warn('[Supabase] backup insert status:', result.status, result.detail.slice(0, 180));
-      }
+      await ensureAccountInCloudflare(userId);
+      await saveBackupToCloudflare(cf, record);
     } catch (err) {
-      console.warn('[Supabase] backup insert fallback:', err);
+      console.warn('[Cloudflare] backup insert fallback:', err);
     }
   }
 
@@ -2504,30 +2767,32 @@ async function getUserBackupPayload(userId: string, backupId: string): Promise<W
   const safeBackupId = backupId.replace(/[^a-zA-Z0-9_-]/g, '');
   if (!safeBackupId) return null;
 
-  const sb = getSupabaseConfig();
-  if (sb && !isSupabaseTableMissing('errorex_backups')) {
-    try {
-      const res = await fetch(
-        `${sb.url}/rest/v1/errorex_backups?id=eq.${encodeURIComponent(safeBackupId)}&user_id=eq.${encodeURIComponent(userId)}&select=payload&limit=1`,
-        {
-          headers: {
-            apikey: sb.key,
-            Authorization: `Bearer ${sb.key}`,
-          },
-          signal: AbortSignal.timeout(8_000),
-        }
-      );
-      if (res.ok) {
-        const rows = (await res.json()) as Array<{ payload?: unknown }>;
-        if (rows[0]?.payload) {
-          return normalizeWorkspacePayload(rows[0].payload);
-        }
-      } else if (res.status === 404) {
-        const detail = await res.text().catch(() => '');
-        markSupabaseTableMissingIfPgrst205('errorex_backups', res.status, detail);
+  const cf = getCloudflareConfig();
+  if (cf) {
+    if (cf.workerUrl && cf.workerToken) {
+      const wr = await callCloudflareWorker<{ payload?: unknown }>(cf, '/backups/get', {
+        userId,
+        backupId: safeBackupId,
+      });
+      if (wr.ok && wr.data?.payload) {
+        return normalizeWorkspacePayload(wr.data.payload);
       }
-    } catch (err) {
-      console.warn('[Supabase] backup fetch fallback:', err);
+    }
+    if (cf.d1DatabaseId) {
+      const d1 = await queryCloudflareD1<{ payload?: string }>(
+        cf,
+        'SELECT payload FROM errorex_backups WHERE id = ? AND user_id = ? LIMIT 1',
+        [safeBackupId, userId]
+      );
+      if (d1.ok && d1.results[0]?.payload) {
+        const parsed = safeJsonParse<unknown>(d1.results[0].payload, null);
+        if (parsed) return normalizeWorkspacePayload(parsed);
+      }
+    }
+    if (cf.kvNamespaceId) {
+      const kvList = await cfKvGet<StoredBackupRecord[]>(cf, `backups:${userId}`);
+      const kvFound = Array.isArray(kvList) ? kvList.find((b) => b.id === safeBackupId) : null;
+      if (kvFound?.payload) return normalizeWorkspacePayload(kvFound.payload);
     }
   }
 
@@ -2545,28 +2810,30 @@ async function deleteUserBackup(userId: string, backupId: string): Promise<void>
     localExisting.filter((b) => b.id !== safeBackupId)
   );
 
-  const sb = getSupabaseConfig();
-  if (sb && !isSupabaseTableMissing('errorex_backups')) {
-    try {
-      await fetch(
-        `${sb.url}/rest/v1/errorex_backups?id=eq.${encodeURIComponent(safeBackupId)}&user_id=eq.${encodeURIComponent(userId)}`,
-        {
-          method: 'DELETE',
-          headers: {
-            apikey: sb.key,
-            Authorization: `Bearer ${sb.key}`,
-          },
-          signal: AbortSignal.timeout(8_000),
-        }
-      );
-    } catch (err) {
-      console.warn('[Supabase] backup delete fallback:', err);
+  const cf = getCloudflareConfig();
+  if (cf) {
+    if (cf.workerUrl && cf.workerToken) {
+      await callCloudflareWorker(cf, '/backups/delete', { userId, backupId: safeBackupId });
+    }
+    if (cf.d1DatabaseId) {
+      await queryCloudflareD1(cf, 'DELETE FROM errorex_backups WHERE id = ? AND user_id = ?', [safeBackupId, userId]);
+    }
+    if (cf.kvNamespaceId) {
+      const kvList = await cfKvGet<StoredBackupRecord[]>(cf, `backups:${userId}`);
+      if (Array.isArray(kvList)) {
+        await cfKvPut(
+          cf,
+          `backups:${userId}`,
+          kvList.filter((b) => b.id !== safeBackupId)
+        );
+      }
     }
   }
 }
 
 async function deleteUserAccountPermanently(userId: string): Promise<void> {
   const accounts = readLocalAccountsStore();
+  const deletedAccount = accounts.find((acc) => acc.id === userId);
   const remaining = accounts.filter((acc) => acc.id !== userId);
   if (remaining.length !== accounts.length) {
     if (remaining.length === 0 && fs.existsSync(ACCOUNTS_FILE)) {
@@ -2585,36 +2852,29 @@ async function deleteUserAccountPermanently(userId: string): Promise<void> {
     fs.rmSync(bkpFile, { force: true });
   }
 
-  const sb = getSupabaseConfig();
-  if (sb) {
-    const headers = {
-      apikey: sb.key,
-      Authorization: `Bearer ${sb.key}`,
-    };
-    const encodedId = encodeURIComponent(userId);
+  const cf = getCloudflareConfig();
+  if (cf) {
     try {
-      await fetch(`${sb.url}/rest/v1/errorex_backups?user_id=eq.${encodedId}`, {
-        method: 'DELETE',
-        headers,
-        signal: AbortSignal.timeout(8_000),
-      });
-      await fetch(`${sb.url}/rest/v1/errorex_workspaces?user_id=eq.${encodedId}`, {
-        method: 'DELETE',
-        headers,
-        signal: AbortSignal.timeout(8_000),
-      });
-      await fetch(`${sb.url}/rest/v1/errorex_profiles?user_id=eq.${encodedId}`, {
-        method: 'DELETE',
-        headers,
-        signal: AbortSignal.timeout(8_000),
-      });
-      await fetch(`${sb.url}/rest/v1/errorex_accounts?id=eq.${encodedId}`, {
-        method: 'DELETE',
-        headers,
-        signal: AbortSignal.timeout(8_000),
-      });
+      if (cf.workerUrl && cf.workerToken) {
+        await callCloudflareWorker(cf, '/accounts/delete', { userId });
+      }
+      if (cf.d1DatabaseId) {
+        await queryCloudflareD1(cf, 'DELETE FROM errorex_backups WHERE user_id = ?', [userId]);
+        await queryCloudflareD1(cf, 'DELETE FROM errorex_workspaces WHERE user_id = ?', [userId]);
+        await queryCloudflareD1(cf, 'DELETE FROM errorex_profiles WHERE user_id = ?', [userId]);
+        await queryCloudflareD1(cf, 'DELETE FROM errorex_accounts WHERE id = ?', [userId]);
+      }
+      if (cf.kvNamespaceId) {
+        if (deletedAccount?.email) {
+          await cfKvDelete(cf, `account:email:${deletedAccount.email}`);
+        }
+        await cfKvDelete(cf, `account:id:${userId}`);
+        await cfKvDelete(cf, `profile:${userId}`);
+        await cfKvDelete(cf, `workspace:${userId}`);
+        await cfKvDelete(cf, `backups:${userId}`);
+      }
     } catch (err) {
-      console.warn('[Supabase] permanent account deletion notice:', err);
+      console.warn('[Cloudflare] permanent account deletion notice:', err);
     }
   }
 }
@@ -2782,12 +3042,82 @@ async function startServer(): Promise<void> {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '8mb' }));
 
-  app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ status: 'ok', service: 'ERROREX AI' });
+  app.get('/api/health', async (_req: Request, res: Response) => {
+    const cf = getCloudflareConfig();
+    const backend = cf
+      ? cf.workerUrl
+        ? 'cloudflare-worker'
+        : cf.d1DatabaseId
+        ? 'cloudflare-d1'
+        : 'cloudflare-kv'
+      : 'cloudflare-ready-local';
+
+    let d1Connected = false;
+    let d1Error: string | null = null;
+    if (cf?.d1DatabaseId) {
+      const probe = await rawQueryCloudflareD1<{ ok?: number }>(cf, 'SELECT 1 AS ok', [], 6_000).catch((e) => ({
+        ok: false,
+        results: [],
+        error: e instanceof Error ? e.message : String(e),
+      }));
+      d1Connected = probe.ok;
+      if (!probe.ok) {
+        d1Error = probe.error || 'D1 probe failed';
+      }
+    }
+
+    let workerConnected = false;
+    if (cf?.workerUrl && cf.workerToken) {
+      try {
+        const wRes = await fetch(`${cf.workerUrl}/health`, { signal: AbortSignal.timeout(5_000) });
+        workerConnected = wRes.ok;
+      } catch {
+        workerConnected = false;
+      }
+    }
+
+    let kvConnected = false;
+    let kvError: string | null = null;
+    if (cf?.accountId && cf.apiToken && cf.kvNamespaceId) {
+      try {
+        const kvUrl = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cf.accountId)}/storage/kv/namespaces/${encodeURIComponent(cf.kvNamespaceId)}/keys?limit=10`;
+        const kvRes = await fetch(kvUrl, {
+          headers: { Authorization: `Bearer ${cf.apiToken}` },
+          signal: AbortSignal.timeout(5_000),
+        });
+        kvConnected = kvRes.ok;
+        if (!kvRes.ok) {
+          const kvJson = (await kvRes.json().catch(() => null)) as { errors?: Array<{ message?: string }> } | null;
+          kvError = kvJson?.errors?.[0]?.message || `HTTP ${kvRes.status}`;
+        }
+      } catch (e) {
+        kvConnected = false;
+        kvError = e instanceof Error ? e.message : String(e);
+      }
+    }
+
+    res.json({
+      status: 'ok',
+      service: 'ERROREX AI',
+      backend,
+      bindings: {
+        workerConfigured: Boolean(cf?.workerUrl && cf?.workerToken),
+        workerConnected,
+        d1Configured: Boolean(cf?.accountId && cf?.apiToken && cf?.d1DatabaseId),
+        d1Connected,
+        ...(d1Error ? { d1Error } : {}),
+        kvConfigured: Boolean(cf?.accountId && cf?.apiToken && cf?.kvNamespaceId),
+        kvConnected,
+        ...(kvError ? { kvError } : {}),
+        r2Configured: false,
+        sessionSecretEnvConfigured: Boolean((process.env.SESSION_SECRET || '').trim() && !(process.env.SESSION_SECRET || '').includes('MY_SESSION_SECRET')),
+        geminiConfigured: Boolean((process.env.GEMINI_API_KEY || '').trim()),
+      },
+    });
   });
 
   app.get('/api/auth/me', async (req: Request, res: Response) => {
-    void syncAllLocalDataToSupabaseOnce();
+    void syncAllLocalDataToCloudflareOnce();
     const user = await getAuthenticatedUser(req);
     if (!user) {
       const cookies = parseCookies(req.headers.cookie);
@@ -2797,7 +3127,7 @@ async function startServer(): Promise<void> {
       res.json({ authenticated: false, user: null });
       return;
     }
-    void syncProfileToSupabase(user);
+    void syncProfileToCloudflare(user);
     res.json({ authenticated: true, user });
   });
 
@@ -2843,22 +3173,16 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    await syncProfileToSupabase(newAccount);
-    const sb = getSupabaseConfig();
-    if (sb) {
-      void upsertSupabaseRowResilient(sb, 'errorex_workspaces', 'user_id', {
-        user_id: newAccount.id,
-        settings: {},
-        threads: [],
-        active_thread_id: null,
-        history: [],
-        favorites: [],
-        drafts: [],
-        notifications: [],
-        updated_at: newAccount.createdAt,
-      });
+    await syncProfileToCloudflare(newAccount);
+    const cf = getCloudflareConfig();
+    if (cf) {
+      void saveWorkspaceToCloudflare(
+        cf,
+        newAccount.id,
+        normalizeWorkspacePayload({ updatedAt: newAccount.createdAt })
+      );
     }
-    void syncAllLocalDataToSupabaseOnce();
+    void syncAllLocalDataToCloudflareOnce();
 
     const token = createSessionToken(newAccount.id);
     setSessionCookie(req, res, token);
@@ -2897,8 +3221,8 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    await syncProfileToSupabase(existing);
-    void syncAllLocalDataToSupabaseOnce();
+    await syncProfileToCloudflare(existing);
+    void syncAllLocalDataToCloudflareOnce();
 
     const token = createSessionToken(existing.id);
     setSessionCookie(req, res, token);
@@ -3154,12 +3478,12 @@ async function startServer(): Promise<void> {
 
   app.post('/api/ai/chat', rateLimiter, async (req: Request, res: Response) => {
     try {
-      const rawPrompt = sanitizeText(req.body?.prompt, 6000);
+      const isTransform = Boolean(sanitizeText(req.body?.transformAction, 40));
+      const rawPrompt = sanitizeText(req.body?.prompt, isTransform ? 35000 : 6000);
       if (!rawPrompt) {
         res.status(400).json({ error: "Tell ERROREX what you'd like to ask or chat about first." });
         return;
       }
-      const isTransform = Boolean(sanitizeText(req.body?.transformAction, 40));
       const wantsPhoto = !isTransform && wantsBookPhoto(rawPrompt);
       const needsBookGrounding = !isTransform && wantsBookOrIslamicGrounding(rawPrompt);
       const [grounded, photoLookup] = await Promise.all([
@@ -3190,9 +3514,9 @@ async function startServer(): Promise<void> {
       const response = await generateWithSmartFallback(ai, {
         contents,
         systemInstruction,
-        primaryTimeoutMs: isLongTransform ? 36_000 : undefined,
-        fallbackTimeoutMs: isLongTransform ? 40_000 : undefined,
-        retryBudgetMs: isLongTransform ? 48_000 : undefined,
+        primaryTimeoutMs: isLongTransform ? 55_000 : undefined,
+        fallbackTimeoutMs: isLongTransform ? 65_000 : undefined,
+        retryBudgetMs: isLongTransform ? 90_000 : undefined,
       });
 
       let text = response.text?.trim();
@@ -4717,26 +5041,174 @@ async function startServer(): Promise<void> {
         const category = sanitizeText(params.category, 80) || 'Complete Mini Novel';
         const tone = sanitizeText(params.tone, 60) || 'Emotional & Deep';
         const language = sanitizeText(params.language, 40) || 'Urdu';
-        if (!plot) {
-          res.status(400).json({ error: "Tell ERROREX what you'd like to create first." });
-          return;
+
+        const normalizeDigits = (str: string) =>
+          str
+            .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+            .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
+
+        const parsedPageCount = parseInt(normalizeDigits(pages).replace(/[^0-9]/g, ''), 10);
+        const numericPages = Math.max(
+          1,
+          Math.min(30, Number.isFinite(parsedPageCount) && parsedPageCount > 0 ? parsedPageCount : 5)
+        );
+        const isOpeningOnly = /synopsis|character\s*profiles/i.test(category);
+        const effectivePlot =
+          plot ||
+          `Invent a compelling, deeply original ${novelType} novel story (${category}) with memorable characters, emotional depth, unexpected twists, and strong dramatic pacing suited to ${tone} style.`;
+
+        const rtlArabicScriptLangs = new Set([
+          'Urdu',
+          'Pakistani Punjabi',
+          'Saraiki',
+          'Pashto',
+          'Sindhi',
+          'Arabic',
+          'Persian',
+        ]);
+        const pageLabel = rtlArabicScriptLangs.has(language)
+          ? 'صفحہ'
+          : language === 'Hindi'
+          ? 'पृष्ठ'
+          : 'Page';
+        const endingHeading = rtlArabicScriptLangs.has(language)
+          ? '## اختتام'
+          : language === 'Hindi'
+          ? '## अंतिम समापन'
+          : '## Final Ending';
+
+        const extractPageNumbers = (md: string): Set<number> => {
+          const normalized = normalizeDigits(md);
+          const found = new Set<number>();
+          const re = /^#{1,4}\s*(?:Page|Chapter|Part|صفحہ|صفحه|باب|حصہ|पृष्ठ|अध्याय)\s*(\d+)/gim;
+          let m: RegExpExecArray | null;
+          while ((m = re.exec(normalized)) !== null) {
+            const num = parseInt(m[1], 10);
+            if (Number.isFinite(num) && num >= 1 && num <= numericPages) {
+              found.add(num);
+            }
+          }
+          return found;
+        };
+
+        const wordsPerPageGuide =
+          numericPages <= 4
+            ? '280–360 words per page'
+            : numericPages <= 10
+            ? '220–300 words per page'
+            : '180–250 words per page';
+
+        const batchCount = numericPages <= 7 ? 1 : Math.ceil(numericPages / 6);
+        const baseSize = Math.floor(numericPages / batchCount);
+        const extraPages = numericPages % batchCount;
+        const batches: Array<{ start: number; end: number }> = [];
+        let cursor = 1;
+        for (let b = 0; b < batchCount; b++) {
+          const size = baseSize + (b < extraPages ? 1 : 0);
+          batches.push({ start: cursor, end: cursor + size - 1 });
+          cursor += size;
         }
 
-        const numericPages = Math.max(1, Math.min(30, parseInt(pages.replace(/[^0-9]/g, ''), 10) || 5));
-        const sectionsToWrite = Math.min(numericPages, 12);
+        const novelSysPrompt = [
+          'You are ERROREX AI Novelist & Digest Author. Write deeply immersive, publication-grade novel prose with layered characters, crisp dialogue, emotional tension, and cinematic pacing.',
+          `EXACT PAGE COUNT RULE (CRITICAL): Every requested page MUST appear as its own separate Markdown H2 heading: "## ${pageLabel} 1", "## ${pageLabel} 2", ... in exact sequential order. NEVER skip a page number, NEVER combine two pages into one heading (like "Page 3-4"), and NEVER stop early before the target end page.`,
+          'Never mention any creator name unsolicited.',
+          CREATOR_IDENTITY_RULE,
+        ].join('\n');
 
-        systemInstruction =
-          'You are ERROREX AI Novelist & Digest Author. Write deeply immersive, publication-grade novel prose with layered characters, crisp dialogue, emotional tension, and cinematic pacing. Format cleanly in Markdown with ## Novel Title, ### Category & Genre, ### Main Characters, and numbered ## Page / Chapter sections. Do not mention any creator name unsolicited.';
-        userPrompt = [
-          `Write a novel piece in ${language}.`,
-          `Requested Length / Pages: ${pages} (organize cleanly into ${sectionsToWrite} rich, detailed ## Page 1, ## Page 2... or Chapter sections so it reads like a real ${pages} novel).`,
-          `Novel Type / Genre: ${novelType}`,
-          `Novel Category / Format: ${category}`,
-          `Writing Style / Tone: ${tone}`,
-          `Plot / Characters / Brief: ${plot}`,
-          `Make every page/section deeply engaging with vivid scenes, realistic dialogue, and emotional hooks.`,
-          getScriptInstruction(language),
-        ].join('\n\n');
+        let assembledText = '';
+        let storyHeaderContext = '';
+
+        for (let bIdx = 0; bIdx < batches.length; bIdx++) {
+          const { start, end } = batches[bIdx];
+          const isFirstBatch = bIdx === 0;
+          const isFinalBatch = bIdx === batches.length - 1;
+          const pageList = Array.from({ length: end - start + 1 }, (_, i) => `## ${pageLabel} ${start + i}`).join(', ');
+
+          const batchPrompt = [
+            isFirstBatch
+              ? `Write ${numericPages === 1 ? 'a complete 1-page' : `Part 1 (Pages ${start} to ${end} of a total ${numericPages}-page)`} ${isOpeningOnly ? 'synopsis & opening' : '100% COMPLETE'} novel in ${language}.`
+              : `Continue the EXACT same ${numericPages}-page novel seamlessly in ${language}, writing Pages ${start} to ${end} (out of ${numericPages} total pages).`,
+            `Novel Type / Genre: ${novelType} | Category: ${category} | Style / Tone: ${tone}`,
+            `Core Plot / Premise: ${effectivePlot}`,
+            isFirstBatch
+              ? `Start cleanly with:\n## [Creative Novel Title]\n### [Category & Genre]\n### [Main Characters]\nThen write EVERY single page in exact order: ${pageList}.`
+              : `STORY SO FAR (for seamless continuity — DO NOT repeat the title, character list, or earlier pages):\n${storyHeaderContext}\n\nRECENT SCENES FROM PREVIOUS PAGE:\n${assembledText.slice(-1400)}\n\nBegin IMMEDIATELY with "## ${pageLabel} ${start}" and write EVERY single page in exact order: ${pageList}.`,
+            `Each individual page should be rich and immersive (~${wordsPerPageGuide}) with vivid scenes, realistic dialogue, and emotional depth.`,
+            !isFinalBatch
+              ? `PACING FOR THIS PART: End cleanly at the close of ${pageLabel} ${end} with narrative momentum ready for ${pageLabel} ${end + 1}. Do NOT rush to the ending yet and do NOT write beyond ${pageLabel} ${end}.`
+              : isOpeningOnly
+              ? `Complete ${pageLabel} ${end} with an engaging Chapter 1 cliffhanger/opening hook.`
+              : `COMPLETENESS REQUIREMENT (STRICT): Inside this final stretch through ${pageLabel} ${numericPages}, deliver the full dramatic climax, emotional resolution of every arc, and finish with a deeply satisfying "${endingHeading}" section right after ${pageLabel} ${numericPages}.`,
+            getScriptInstruction(language),
+          ].join('\n\n');
+
+          const batchRes = await generateWithSmartFallback(ai, {
+            contents: batchPrompt,
+            systemInstruction: novelSysPrompt,
+            primaryTimeoutMs: 75_000,
+            fallbackTimeoutMs: 75_000,
+            retryBudgetMs: 110_000,
+            maxOutputTokens: 8192,
+          });
+
+          let batchText = (batchRes.text || '').trim();
+          if (!batchText) {
+            res.status(502).json({ error: 'ERROREX could not generate the complete novel right now. Please try again.' });
+            return;
+          }
+
+          if (isFirstBatch) {
+            const firstPagePos = batchText.search(/^#{1,4}\s*(?:Page|Chapter|Part|صفحہ|صفحه|पृष्ठ)\s*1\b/im);
+            storyHeaderContext =
+              firstPagePos > 0 ? batchText.slice(0, Math.min(firstPagePos, 900)).trim() : batchText.slice(0, 600).trim();
+          }
+
+          // Verify every page [start..end] was written inside this batch; repair any missing pages cleanly in-place
+          const batchFound = extractPageNumbers(batchText);
+          const missingInBatch: number[] = [];
+          for (let p = start; p <= end; p++) {
+            if (!batchFound.has(p)) {
+              missingInBatch.push(p);
+            }
+          }
+
+          if (missingInBatch.length > 0 && missingInBatch.length <= 6) {
+            const repairList = missingInBatch.map((p) => `## ${pageLabel} ${p}`).join(', ');
+            const repairPrompt = [
+              `You previously wrote part of this ${numericPages}-page novel in ${language}, but the following page section(s) are missing: ${repairList}.`,
+              `STORY CONTEXT:\n${storyHeaderContext}\n\nLAST WRITTEN TEXT:\n${batchText.slice(-1400)}`,
+              `Write ONLY the exact missing page(s) in order (${repairList}), ~${wordsPerPageGuide} each, continuing seamlessly.${
+                isFinalBatch && missingInBatch.includes(numericPages) && !isOpeningOnly
+                  ? ` Finish after ${pageLabel} ${numericPages} with "${endingHeading}".`
+                  : ''
+              }`,
+              getScriptInstruction(language),
+            ].join('\n\n');
+
+            try {
+              const repairRes = await generateWithSmartFallback(ai, {
+                contents: repairPrompt,
+                systemInstruction: novelSysPrompt,
+                primaryTimeoutMs: 65_000,
+                fallbackTimeoutMs: 65_000,
+                retryBudgetMs: 90_000,
+                maxOutputTokens: 8192,
+              });
+              const repairText = (repairRes.text || '').trim();
+              if (repairText) {
+                batchText = `${batchText}\n\n${repairText}`;
+              }
+            } catch {
+              // Keep successfully generated batch text even if optional gap repair fails
+            }
+          }
+
+          assembledText = assembledText ? `${assembledText}\n\n${batchText}` : batchText;
+        }
+
+        res.json({ text: assembledText.trim() });
+        return;
       } else if (studio === 'rewriter') {
         const originalText = sanitizeText(params.originalText, 5000);
         const mode = sanitizeText(params.mode, 50) || 'Professional';
@@ -4793,13 +5265,13 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      const isLongCreative = studio === 'novels' || studio === 'stories' || studio === 'drama-episode';
+      const isLongCreative = studio === 'stories' || studio === 'drama-episode';
       const response = await generateWithSmartFallback(ai, {
         contents: userPrompt,
         systemInstruction: `${systemInstruction}\n${CREATOR_IDENTITY_RULE}`,
-        primaryTimeoutMs: isLongCreative ? 38_000 : 24_000,
-        fallbackTimeoutMs: isLongCreative ? 42_000 : 32_000,
-        retryBudgetMs: isLongCreative ? 52_000 : 40_000,
+        primaryTimeoutMs: isLongCreative ? 75_000 : 28_000,
+        fallbackTimeoutMs: isLongCreative ? 75_000 : 32_000,
+        retryBudgetMs: isLongCreative ? 110_000 : 42_000,
         hedgedFastMode: true,
       });
 
@@ -5050,7 +5522,7 @@ async function startServer(): Promise<void> {
 
       const connectLive = async (client: GoogleGenAI) =>
         client.live.connect({
-          model: 'gemini-3.8-live',
+          model: 'gemini-4-live',
           config: {
             responseModalities: [Modality.AUDIO],
             inputAudioTranscription: {},
@@ -5294,7 +5766,7 @@ async function startServer(): Promise<void> {
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      console.error('[ERROREX Live Voice Setup Failed]:', msg);
+      console.warn('[ERROREX Live Voice Notice]:', msg);
       safeSend({ type: 'fallback', reason: msg.slice(0, 180) });
     }
   });

@@ -17,6 +17,7 @@ const KEYS = {
   settings: 'errorex_settings_v1',
   profile: 'errorex_profile_v1',
   notifications: 'errorex_notifications_v1',
+  workspaceOwnerUid: 'errorex_owner_uid_v1',
 };
 
 export const DEFAULT_SETTINGS: UserSettings = {
@@ -132,6 +133,36 @@ export const storageService = {
   saveProfile(_profile: UserProfile): void {
     try {
       localStorage.removeItem(KEYS.profile);
+    } catch {
+      // Ignore storage errors gracefully
+    }
+  },
+
+  getWorkspaceOwnerId(): string | null {
+    const raw = localStorage.getItem(KEYS.workspaceOwnerUid);
+    if (!raw) return null;
+    const parsed = safeParse<string | null>(raw, null);
+    return typeof parsed === 'string' && parsed.trim() ? parsed : null;
+  },
+  setWorkspaceOwnerId(userId: string | null): void {
+    try {
+      if (!userId) {
+        localStorage.removeItem(KEYS.workspaceOwnerUid);
+      } else {
+        safeSave(KEYS.workspaceOwnerUid, userId);
+      }
+    } catch {
+      // Ignore storage errors gracefully
+    }
+  },
+  clearPrivateWorkspaceData(): void {
+    safeSave(KEYS.threads, []);
+    safeSave(KEYS.activeThreadId, null);
+    safeSave(KEYS.history, []);
+    safeSave(KEYS.favorites, []);
+    safeSave(KEYS.drafts, []);
+    try {
+      localStorage.removeItem(KEYS.workspaceOwnerUid);
     } catch {
       // Ignore storage errors gracefully
     }

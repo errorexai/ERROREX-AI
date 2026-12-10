@@ -152,6 +152,16 @@ export const ErrorexProvider: React.FC<{ children: React.ReactNode }> = ({ child
       .then((res) => {
         if (cancelled) return;
         if (res.authenticated && res.user) {
+          const prevOwner = storageService.getWorkspaceOwnerId();
+          if (prevOwner && prevOwner !== res.user.id) {
+            setThreads([]);
+            setActiveThreadIdState(null);
+            setHistory([]);
+            setFavorites([]);
+            setDrafts([]);
+            storageService.clearPrivateWorkspaceData();
+          }
+          storageService.setWorkspaceOwnerId(res.user.id);
           setProfile({
             id: res.user.id,
             name: res.user.name,
@@ -160,6 +170,13 @@ export const ErrorexProvider: React.FC<{ children: React.ReactNode }> = ({ child
             provider: 'email',
           });
         } else {
+          setThreads([]);
+          setActiveThreadIdState(null);
+          setHistory([]);
+          setFavorites([]);
+          setDrafts([]);
+          setBackups([]);
+          storageService.clearPrivateWorkspaceData();
           setProfile(DEFAULT_PROFILE);
         }
       })
@@ -267,6 +284,17 @@ export const ErrorexProvider: React.FC<{ children: React.ReactNode }> = ({ child
   );
 
   const loginUser = useCallback((nextProfile: UserProfile) => {
+    const prevOwner = storageService.getWorkspaceOwnerId();
+    if (prevOwner && prevOwner !== nextProfile.id) {
+      setThreads([]);
+      setActiveThreadIdState(null);
+      setHistory([]);
+      setFavorites([]);
+      setDrafts([]);
+      setBackups([]);
+      storageService.clearPrivateWorkspaceData();
+    }
+    storageService.setWorkspaceOwnerId(nextProfile.id);
     setProfile(nextProfile);
     setAuthModalOpen(false);
   }, []);
@@ -285,11 +313,7 @@ export const ErrorexProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setHistory([]);
     setFavorites([]);
     setDrafts([]);
-    storageService.saveThreads([]);
-    storageService.saveActiveThreadId(null);
-    storageService.saveHistory([]);
-    storageService.saveFavorites([]);
-    storageService.saveDrafts([]);
+    storageService.clearPrivateWorkspaceData();
     setProfile(DEFAULT_PROFILE);
     showToast('Signed out');
   }, [showToast]);
@@ -308,11 +332,7 @@ export const ErrorexProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setHistory([]);
     setFavorites([]);
     setDrafts([]);
-    storageService.saveThreads([]);
-    storageService.saveActiveThreadId(null);
-    storageService.saveHistory([]);
-    storageService.saveFavorites([]);
-    storageService.saveDrafts([]);
+    storageService.clearPrivateWorkspaceData();
     setProfile(DEFAULT_PROFILE);
     showToast('Account removed permanently ✓');
   }, [showToast]);
@@ -556,7 +576,7 @@ export const ErrorexProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }
   }, [isAuthenticated]);
 
-  // Hydrate full workspace from Supabase/server when authenticated
+  // Hydrate full workspace from Cloudflare/server when authenticated
   useEffect(() => {
     if (!isAuthenticated || !profile.id) {
       syncedUserIdRef.current = null;
@@ -566,10 +586,12 @@ export const ErrorexProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     let cancelled = false;
     const currentUserId = profile.id;
+    const sameLocalOwner = storageService.getWorkspaceOwnerId() === currentUserId;
 
     Promise.all([aiService.getWorkspace(), aiService.listBackups()])
       .then(([remote, remoteBackups]) => {
         if (cancelled) return;
+        storageService.setWorkspaceOwnerId(currentUserId);
         setBackups(remoteBackups);
         if (remote) {
           const remoteHasItems =
@@ -578,17 +600,24 @@ export const ErrorexProvider: React.FC<{ children: React.ReactNode }> = ({ child
             (remote.favorites?.length || 0) > 0 ||
             (remote.drafts?.length || 0) > 0;
           const localHasItems =
-            threads.length > 0 || history.length > 0 || favorites.length > 0 || drafts.length > 0;
+            sameLocalOwner &&
+            (threads.length > 0 || history.length > 0 || favorites.length > 0 || drafts.length > 0);
 
           if (remoteHasItems || !localHasItems) {
             applyWorkspaceSnapshot(remote);
           } else {
-            // Local workspace has items while remote is empty: push local up to Supabase
+            // Local workspace for this same user has items while remote is empty: push local up to Cloudflare
             void aiService.saveWorkspace(buildWorkspacePayload()).catch(() => {});
           }
-        } else {
-          // First login for this user on Supabase: seed workspace immediately
+        } else if (sameLocalOwner) {
+          // First login for this user on Cloudflare: seed empty/current workspace
           void aiService.saveWorkspace(buildWorkspacePayload()).catch(() => {});
+        } else {
+          setThreads([]);
+          setActiveThreadIdState(null);
+          setHistory([]);
+          setFavorites([]);
+          setDrafts([]);
         }
         syncedUserIdRef.current = currentUserId;
       })
@@ -612,7 +641,7 @@ export const ErrorexProvider: React.FC<{ children: React.ReactNode }> = ({ child
     buildWorkspacePayload,
   ]);
 
-  // Auto-sync workspace mutations to Supabase/server (debounced)
+  // Auto-sync workspace mutations to Cloudflare/server (debounced)
   useEffect(() => {
     if (!isAuthenticated || syncedUserIdRef.current !== profile.id) return;
     if (skipNextAutoSyncRef.current) {
